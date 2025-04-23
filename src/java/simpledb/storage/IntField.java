@@ -6,7 +6,7 @@ import simpledb.common.Type;
 import java.io.*;
 
 /**
- * Instance of Field that stores a single integer.
+ * 存储单个整数的 Field 实例
  */
 public class IntField implements Field {
 
@@ -19,9 +19,9 @@ public class IntField implements Field {
     }
 
     /**
-     * Constructor.
+     * 构造函数
      *
-     * @param i The value of this field.
+     * @param i 此字段的值
      */
     public IntField(int i) {
         value = i;
@@ -45,10 +45,11 @@ public class IntField implements Field {
     }
 
     /**
-     * Compare the specified field to the value of this Field.
-     * Return semantics are as specified by Field.compare
+     * 将指定的字段与此 Field 的值进行比较。返回值由 Field.compare 确定
      *
-     * @throws IllegalCastException if val is not an IntField
+     * @param op  操作
+     * @param val 要将此字段与之进行比较的值
+     * @return
      * @see Field#compare
      */
     public boolean compare(Predicate.Op op, Field val) {
@@ -75,9 +76,9 @@ public class IntField implements Field {
     }
 
     /**
-     * Return the Type of this field.
+     * 返回此字段的 Type
      *
-     * @return Type.INT_TYPE
+     * @return {@link Type#INT_TYPE}
      */
     public Type getType() {
         return Type.INT_TYPE;

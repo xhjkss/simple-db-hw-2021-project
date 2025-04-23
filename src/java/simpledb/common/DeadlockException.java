@@ -2,7 +2,10 @@ package simpledb.common;
 
 import java.lang.Exception;
 
-/** Exception that is thrown when a deadlock occurs. */
+
+/**
+ * 发生死锁时引发的异常
+ */
 public class DeadlockException extends Exception {
     private static final long serialVersionUID = 1L;
 

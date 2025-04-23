@@ -7,13 +7,8 @@ import java.io.*;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * Database is a class that initializes several static variables used by the
- * database system (the catalog, the buffer pool, and the log files, in
- * particular.)
- * <p>
- * Provides a set of methods that can be used to access these variables from
- * anywhere.
- * 
+ * Database 用于初始化数据库系统（特别是目录、缓冲池和日志文件）,主要通过静态方法访问静态变量来使用这些单例对象。
+ *
  * @Threadsafe
  */
 public class Database {
@@ -38,24 +33,32 @@ public class Database {
         // startControllerThread();
     }
 
-    /** Return the log file of the static Database instance */
+    /**
+     * @return 返回静态 Database 实例的日志文件对象
+     */
     public static LogFile getLogFile() {
         return _instance.get()._logfile;
     }
 
-    /** Return the buffer pool of the static Database instance */
+    /**
+     * @return 返回静态 Database 实例的缓冲池对象
+     */
     public static BufferPool getBufferPool() {
         return _instance.get()._bufferpool;
     }
 
-    /** Return the catalog of the static Database instance */
+    /**
+     * @return 返回静态 Database 实例的目录对象
+     */
     public static Catalog getCatalog() {
         return _instance.get()._catalog;
     }
 
     /**
-     * Method used for testing -- create a new instance of the buffer pool and
-     * return it
+     * 用于测试的方法,创建缓冲池的新实例并返回它
+     *
+     * @param pages 缓冲池的页面数
+     * @return 创建的缓冲池实例
      */
     public static BufferPool resetBufferPool(int pages) {
         java.lang.reflect.Field bufferPoolF=null;

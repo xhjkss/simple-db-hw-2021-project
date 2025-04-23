@@ -13,38 +13,41 @@ import java.util.*;
 
 import org.junit.Before;
 import org.junit.Test;
+
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
+
 import junit.framework.JUnit4TestAdapter;
 
 public class HeapPageReadTest extends SimpleDbTestBase {
     private HeapPageId pid;
 
-    public static final int[][] EXAMPLE_VALUES = new int[][] {
-        { 31933, 862 },
-        { 29402, 56883 },
-        { 1468, 5825 },
-        { 17876, 52278 },
-        { 6350, 36090 },
-        { 34784, 43771 },
-        { 28617, 56874 },
-        { 19209, 23253 },
-        { 56462, 24979 },
-        { 51440, 56685 },
-        { 3596, 62307 },
-        { 45569, 2719 },
-        { 22064, 43575 },
-        { 42812, 44947 },
-        { 22189, 19724 },
-        { 33549, 36554 },
-        { 9086, 53184 },
-        { 42878, 33394 },
-        { 62778, 21122 },
-        { 17197, 16388 }
+    public static final int[][] EXAMPLE_VALUES = new int[][]{
+            {31933, 862},
+            {29402, 56883},
+            {1468, 5825},
+            {17876, 52278},
+            {6350, 36090},
+            {34784, 43771},
+            {28617, 56874},
+            {19209, 23253},
+            {56462, 24979},
+            {51440, 56685},
+            {3596, 62307},
+            {45569, 2719},
+            {22064, 43575},
+            {42812, 44947},
+            {22189, 19724},
+            {33549, 36554},
+            {9086, 53184},
+            {42878, 33394},
+            {62778, 21122},
+            {17197, 16388}
     };
 
     public static final byte[] EXAMPLE_DATA;
+
     static {
         // Build the input table
         List<List<Integer>> table = new ArrayList<>();
@@ -68,25 +71,28 @@ public class HeapPageReadTest extends SimpleDbTestBase {
     }
 
     /**
-     * Set up initial resources for each unit test.
+     * 为每个单元测试设置初始资源
      */
-    @Before public void addTable() {
+    @Before
+    public void addTable() {
         this.pid = new HeapPageId(-1, -1);
         Database.getCatalog().addTable(new SkeletonFile(-1, Utility.getTupleDesc(2)), SystemTestUtil.getUUID());
     }
 
     /**
-     * Unit test for HeapPage.getId()
+     * {@link HeapPage#getId()} 的单元测试
      */
-    @Test public void getId() throws Exception {
+    @Test
+    public void getId() throws Exception {
         HeapPage page = new HeapPage(pid, EXAMPLE_DATA);
         assertEquals(pid, page.getId());
     }
 
     /**
-     * Unit test for HeapPage.iterator()
+     * {@link HeapPage#iterator()} 的单元测试
      */
-    @Test public void testIterator() throws Exception {
+    @Test
+    public void testIterator() throws Exception {
         HeapPage page = new HeapPage(pid, EXAMPLE_DATA);
         Iterator<Tuple> it = page.iterator();
 
@@ -103,17 +109,20 @@ public class HeapPageReadTest extends SimpleDbTestBase {
     }
 
     /**
-     * Unit test for HeapPage.getNumEmptySlots()
+     * {@link HeapPage#getNumEmptySlots()} 的单元测试
      */
-    @Test public void getNumEmptySlots() throws Exception {
+    @Test
+    public void getNumEmptySlots() throws Exception {
         HeapPage page = new HeapPage(pid, EXAMPLE_DATA);
         assertEquals(484, page.getNumEmptySlots());
     }
 
+
     /**
-     * Unit test for HeapPage.isSlotUsed()
+     * {@link HeapPage#isSlotUsed(int i)} 的单元测试
      */
-    @Test public void getSlot() throws Exception {
+    @Test
+    public void getSlot() throws Exception {
         HeapPage page = new HeapPage(pid, EXAMPLE_DATA);
 
         for (int i = 0; i < 20; ++i)

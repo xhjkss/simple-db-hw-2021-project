@@ -5,23 +5,21 @@ import simpledb.execution.OpIterator;
 import java.util.*;
 
 /**
- * Implements a OpIterator by wrapping an Iterable<Tuple>.
+ * 通过包装 Iterable 来实现 OpIterator<Tuple>
  */
 public class TupleIterator implements OpIterator {
-    /**
-	 * 
-	 */
     private static final long serialVersionUID = 1L;
-    Iterator<Tuple> i = null;
     TupleDesc td = null;
+    // 迭代器，TODO:注意迭代器和元组集的类型是不一样的，其中迭代器是由元组集生成的
+    Iterator<Tuple> i = null;
+    // 元组集，TODO:注意迭代器和元组集的类型是不一样的，其中迭代器是由元组集生成的
     Iterable<Tuple> tuples = null;
 
     /**
-     * Constructs an iterator from the specified Iterable, and the specified
-     * descriptor.
-     * 
-     * @param tuples
-     *            The set of tuples to iterate over
+     * 从指定的 Iterable 和指定的 Descriptors 构造一个迭代器
+     *
+     * @param td 元组描述符
+     * @param tuples 要迭代的元组集
      */
     public TupleIterator(TupleDesc td, Iterable<Tuple> tuples) {
         this.td = td;

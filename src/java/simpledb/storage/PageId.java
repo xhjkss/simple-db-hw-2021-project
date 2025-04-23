@@ -1,36 +1,41 @@
 package simpledb.storage;
 
-/** PageId is an interface to a specific page of a specific table. */
+/**
+ * PageId 是指向特定表的特定页面的接口
+ */
 public interface PageId {
 
-    /** Return a representation of this page id object as a collection of
-        integers (used for logging)
 
-        This class MUST have a constructor that accepts n integer parameters,
-        where n is the number of integers returned in the array from serialize.
-    */
+    /**
+     * 将此页面 ID 对象的表示形式返回为整数集合（用于日志记录）
+     * 此类必须具有接受 n 个整数参数的构造函数，其中 n 是从 serialize 返回的数组中的整数个数。
+     *
+     * @return 一个整数数组，表示此页面 ID 对象的表示形式
+     */
     int[] serialize();
 
-    /** @return the unique tableid hashcode with this PageId */
+    /**
+     * @return 具有此 PageId 的唯一 TableId 哈希值
+     */
     int getTableId();
 
     /**
-     * @return a hash code for this page, represented by the concatenation of
-     *   the table number and the page number (needed if a PageId is used as a
-     *   key in a hash table in the BufferPool, for example.)
+     * @return 此页面的哈希值，由表号和页码的串联表示（例如，如果 PageId 用作 BufferPool 中哈希表中的键，则需要该页面的哈希值）
      * @see BufferPool
      */
     int hashCode();
 
     /**
-     * Compares one PageId to another.
+     * 将一个 PageId 与另一个 PageId 进行比较。
      *
-     * @param o The object to compare against (must be a PageId)
-     * @return true if the objects are equal (e.g., page numbers and table
-     *   ids are the same)
+     * @param o 要比较的对象（必须是 PageId）
+     * @return 如果对象相等（例如，页码和表 ID 相同），则为 true
      */
     boolean equals(Object o);
 
+    /**
+     * @return 返回此页面的页码
+     */
     int getPageNumber();
 }
 

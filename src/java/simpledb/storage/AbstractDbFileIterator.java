@@ -5,10 +5,12 @@ import simpledb.transaction.TransactionAbortedException;
 
 import java.util.NoSuchElementException;
 
-/** Helper for implementing DbFileIterators. Handles hasNext()/next() logic. */
+/**
+ * 抽象的 DbFileIterator，这里主要实现 hasNext() 和 next() 方法逻辑
+ */
 public abstract class AbstractDbFileIterator implements DbFileIterator {
 
-	public boolean hasNext() throws DbException, TransactionAbortedException {
+    public boolean hasNext() throws DbException, TransactionAbortedException {
         if (next == null) next = readNext();
         return next != null;
     }
@@ -25,14 +27,21 @@ public abstract class AbstractDbFileIterator implements DbFileIterator {
         return result;
     }
 
-    /** If subclasses override this, they should call super.close(). */
+    /**
+     * 如果子类覆盖了 this，它们应该调用 super.close()
+     */
     public void close() {
-        // Ensures that a future call to next() will fail
+        // 确保将来对 next() 的调用将失败
         next = null;
     }
 
-    /** Reads the next tuple from the underlying source.
-    @return the next Tuple in the iterator, null if the iteration is finished. */
+    /**
+     * 从底层源读取下一个 Tuple
+     *
+     * @return 迭代器中的下一个 Tuple，如果迭代完成，则为 null
+     * @throws DbException
+     * @throws TransactionAbortedException
+     */
     protected abstract Tuple readNext() throws DbException, TransactionAbortedException;
 
     private Tuple next = null;

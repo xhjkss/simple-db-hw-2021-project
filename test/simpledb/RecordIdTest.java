@@ -18,7 +18,8 @@ public class RecordIdTest extends SimpleDbTestBase {
     private static RecordId hrid3;
     private static RecordId hrid4;
 
-    @Before public void createPids() {
+    @Before
+    public void createPids() {
         HeapPageId hpid = new HeapPageId(-1, 2);
         HeapPageId hpid2 = new HeapPageId(-1, 2);
         HeapPageId hpid3 = new HeapPageId(-2, 2);
@@ -30,38 +31,42 @@ public class RecordIdTest extends SimpleDbTestBase {
     }
 
     /**
-     * Unit test for RecordId.getPageId()
+     * {@link RecordId#getPageId()} 的单元测试
      */
-    @Test public void getPageId() {
+    @Test
+    public void getPageId() {
         HeapPageId hpid = new HeapPageId(-1, 2);
         assertEquals(hpid, hrid.getPageId());
 
     }
 
     /**
-     * Unit test for RecordId.getTupleNumber()
+     * {@link RecordId#getTupleNumber()} 的单元测试
      */
-    @Test public void tupleno() {
+    @Test
+    public void tupleno() {
         assertEquals(3, hrid.getTupleNumber());
     }
-    
+
     /**
-     * Unit test for RecordId.equals()
+     * {@link RecordId#equals(Object o)} 的单元测试
      */
-    @Test public void equals() {
-    	assertEquals(hrid, hrid2);
-    	assertEquals(hrid2, hrid);
+    @Test
+    public void equals() {
+        assertEquals(hrid, hrid2);
+        assertEquals(hrid2, hrid);
         assertNotEquals(hrid, hrid3);
         assertNotEquals(hrid3, hrid);
         assertNotEquals(hrid2, hrid4);
         assertNotEquals(hrid4, hrid2);
     }
-    
+
     /**
-     * Unit test for RecordId.hashCode()
+     * {@link RecordId#hashCode()} 的单元测试
      */
-    @Test public void hCode() {
-    	assertEquals(hrid.hashCode(), hrid2.hashCode());
+    @Test
+    public void hCode() {
+        assertEquals(hrid.hashCode(), hrid2.hashCode());
     }
 
     /**

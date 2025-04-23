@@ -1,62 +1,73 @@
 package simpledb.storage;
 
-/** Unique identifier for HeapPage objects. */
+/**
+ * HeapPage 对象的唯一标识符
+ */
 public class HeapPageId implements PageId {
 
     /**
-     * Constructor. Create a page id structure for a specific page of a
-     * specific table.
+     * HeapPageId 对应的表 ID
+     */
+    private int tableId;
+
+    /**
+     * HeapPageId 对应的页码
+     */
+    private int pageNo;
+
+    /**
+     * 构造函数，为特定表的特定页面创建HeapPageId结构
      *
-     * @param tableId The table that is being referenced
-     * @param pgNo The page number in that table.
+     * @param tableId 正在引用的表的id
+     * @param pgNo    该表中的页码
      */
     public HeapPageId(int tableId, int pgNo) {
-        // some code goes here
-    }
-
-    /** @return the table associated with this PageId */
-    public int getTableId() {
-        // some code goes here
-        return 0;
+        this.tableId = tableId;
+        this.pageNo = pgNo;
     }
 
     /**
-     * @return the page number in the table getTableId() associated with
-     *   this PageId
+     * @return 与此 PageId 关联的表id
+     */
+    public int getTableId() {
+        return tableId;
+    }
+
+    /**
+     * @return 与此 PageId 关联的表中的页码
      */
     public int getPageNumber() {
-        // some code goes here
-        return 0;
+        return pageNo;
     }
 
     /**
-     * @return a hash code for this page, represented by a combination of
-     *   the table number and the page number (needed if a PageId is used as a
-     *   key in a hash table in the BufferPool, for example.)
+     * @return 此页面的哈希值，由表号和页码的组合表示（例如，如果 PageId 用作 BufferPool 中哈希表中的键，则需要）。
      * @see BufferPool
      */
     public int hashCode() {
-        // some code goes here
-        throw new UnsupportedOperationException("implement this");
+        // 简单位操作，高效但需避免冲突
+        return (tableId << 5) | pageNo;
     }
 
     /**
-     * Compares one PageId to another.
+     * 将一个 PageId 与另一个 PageId 进行比较
      *
-     * @param o The object to compare against (must be a PageId)
-     * @return true if the objects are equal (e.g., page numbers and table
-     *   ids are the same)
+     * @param o 要比较的对象（必须是 PageId）
+     * @return 如果对象相等（例如，页码和表 ID 相同），则为 true
      */
     public boolean equals(Object o) {
-        // some code goes here
+        if (o == this) {
+            return true;
+        }
+        if (o instanceof PageId) {
+            PageId another = (PageId) o;
+            return this.pageNo == another.getPageNumber() && this.tableId == another.getTableId();
+        }
         return false;
     }
 
     /**
-     *  Return a representation of this object as an array of
-     *  integers, for writing to disk.  Size of returned array must contain
-     *  number of integers that corresponds to number of args to one of the
-     *  constructors.
+     * 将此对象的表示形式返回为整数数组，以便写入磁盘。返回数组的大小必须包含整数个数，该整数个数对应于其中一个构造函数的 args 数。
      */
     public int[] serialize() {
         int[] data = new int[2];

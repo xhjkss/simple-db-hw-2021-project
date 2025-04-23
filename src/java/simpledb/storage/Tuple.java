@@ -3,105 +3,171 @@ package simpledb.storage;
 import java.io.Serializable;
 import java.util.Arrays;
 import java.util.Iterator;
+import java.util.NoSuchElementException;
+
 
 /**
- * Tuple maintains information about the contents of a tuple. Tuples have a
- * specified schema specified by a TupleDesc object and contain Field objects
- * with the data for each field.
+ * Tuple 描述是页面中元组的类。
+ * <p>
+ * Tuple 元组具有由 TupleDesc 对象指定的指定架构，并包含 Field 对象以及每个字段的数据
  */
 public class Tuple implements Serializable {
+
+    /**
+     * TODO:这里为了更好理解迭代器思想，直接编写自定义的迭代器
+     */
+    private class FieldIterator implements Iterator<Field> {
+
+        /**
+         * 迭代器的字段数组
+         */
+        private Field[] fieldAr;
+
+        /**
+         * 当前迭代的位置
+         */
+        private int pos = 0;
+
+        /**
+         * 构造函数
+         *
+         * @param fieldAr 字段数组
+         */
+        private FieldIterator(Field[] fieldAr) {
+            this.fieldAr = fieldAr;
+        }
+
+        @Override
+        public boolean hasNext() {
+            return fieldAr.length > pos;
+        }
+
+        @Override
+        public Field next() {
+            if (!hasNext()) {
+                throw new NoSuchElementException("没有下一个元素");
+            }
+            return fieldAr[pos++];
+        }
+    }
 
     private static final long serialVersionUID = 1L;
 
     /**
-     * Create a new tuple with the specified schema (type).
+     * 这个元组的架构
+     */
+    private TupleDesc tupleDesc;
+
+    /**
+     * 这个元组的记录id
+     */
+    private RecordId recordId;
+
+    /**
+     * 这个元组的字段数组
+     */
+    private Field[] fieldAr;
+
+    /**
+     * 创建具有指定架构的新元组。
      *
-     * @param td
-     *            the schema of this tuple. It must be a valid TupleDesc
-     *            instance with at least one field.
+     * @param td 这个元组的架构。它必须是至少具有一个字段的有效 TupleDesc 实例。
      */
     public Tuple(TupleDesc td) {
-        // some code goes here
+        this.tupleDesc = td;
+        // TODO:初始化字段数组，这里不需要对数组中的元素进行初始化
+        fieldAr = new Field[td.numFields()];
     }
 
     /**
-     * @return The TupleDesc representing the schema of this tuple.
+     * @return 表示此 Tuple 对应架构的 TupleDesc。
      */
     public TupleDesc getTupleDesc() {
-        // some code goes here
-        return null;
+        return tupleDesc;
     }
 
     /**
-     * @return The RecordId representing the location of this tuple on disk. May
-     *         be null.
+     * @return 表示此元组在磁盘上的位置的记录id，RecordId，可能为 null
      */
     public RecordId getRecordId() {
-        // some code goes here
-        return null;
+        return recordId;
     }
 
     /**
-     * Set the RecordId information for this tuple.
+     * 设置此元组的 RecordId 信息。
      *
-     * @param rid
-     *            the new RecordId for this tuple.
+     * @param rid 此元组的新 RecordId
      */
     public void setRecordId(RecordId rid) {
-        // some code goes here
+        this.recordId = rid;
     }
 
     /**
-     * Change the value of the ith field of this tuple.
+     * 更改此元组的第 i 个字段的值。
      *
-     * @param i
-     *            index of the field to change. It must be a valid index.
-     * @param f
-     *            new value for the field.
+     * @param i 要更改的字段的索引。它必须是有效的索引
+     * @param f 字段的新值
      */
     public void setField(int i, Field f) {
-        // some code goes here
+        if (i < 0 || i >= fieldAr.length) {
+            throw new IndexOutOfBoundsException("索引超出范围");
+        }
+        fieldAr[i] = f;
     }
 
     /**
-     * @return the value of the ith field, or null if it has not been set.
+     * 获取此元组的第 i 个字段的值。
      *
-     * @param i
-     *            field index to return. Must be a valid index.
+     * @param i 要返回的字段索引。必须是有效的索引
+     * @return 第 i 个字段的值，如果尚未设置，则为 null。
      */
     public Field getField(int i) {
-        // some code goes here
-        return null;
+        if (i < 0 || i >= fieldAr.length) {
+            throw new IndexOutOfBoundsException("索引超出范围");
+        }
+        return fieldAr[i];
     }
 
     /**
-     * Returns the contents of this Tuple as a string. Note that to pass the
-     * system tests, the format needs to be as follows:
-     *
+     * 将此 Tuple 的内容作为字符串返回。请注意，要通过系统测试，格式需要如下：
+     * <p>
      * column1\tcolumn2\tcolumn3\t...\tcolumnN
+     * <p>
+     * 其中 \t 是任何空格（换行符除外）
      *
-     * where \t is any whitespace (except a newline)
+     * @return Tuple 的内容的字符串表示
      */
     public String toString() {
-        // some code goes here
-        throw new UnsupportedOperationException("Implement this");
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < fieldAr.length; i++) {
+            if (fieldAr[i] != null) {
+                sb.append(fieldAr[i].toString());
+            } else {
+                sb.append("null");
+            }
+            if (i < fieldAr.length - 1) {
+                sb.append("\t");
+            }
+        }
+        sb.append("\n");
+        return sb.toString();
     }
 
     /**
-     * @return
-     *        An iterator which iterates over all the fields of this tuple
-     * */
-    public Iterator<Field> fields()
-    {
-        // some code goes here
-        return null;
+     * @return 迭代器，迭代此 Tuples 的所有字段
+     */
+    public Iterator<Field> fields() {
+        // TODO:这里为了更好理解迭代器思想，直接编写自定义的迭代器
+        // return Arrays.stream(fieldAr).iterator();
+        return new FieldIterator(fieldAr);
     }
 
     /**
-     * reset the TupleDesc of this tuple (only affecting the TupleDesc)
-     * */
-    public void resetTupleDesc(TupleDesc td)
-    {
-        // some code goes here
+     * 重置此 TupleDesc 的 TupleDesc （仅影响 TupleDesc）
+     *
+     * @param td 新的 TupleDesc
+     */
+    public void resetTupleDesc(TupleDesc td) {
+        this.tupleDesc = td;
     }
 }

@@ -6,10 +6,16 @@ import java.io.*;
 import java.util.List;
 import java.util.UUID;
 
-/** Helper methods used for testing and implementing random features. */
+/**
+ * 一个帮助类，用于测试和实现随机功能
+ */
 public class Utility {
+
     /**
-     * @return a Type array of length len populated with Type.INT_TYPE
+     * 返回一个长度为 len 的 {@link Type} 数组，其中填充了 {@link Type#INT_TYPE}
+     *
+     * @param len 生成的数组长度
+     * @return 一个长度为 len 的 {@link Type} 数组，其中填充了 {@link Type#INT_TYPE}
      */
     public static Type[] getTypes(int len) {
         Type[] types = new Type[len];
@@ -19,8 +25,11 @@ public class Utility {
     }
 
     /**
-     * @return a String array of length len populated with the (possibly null) strings in val,
-     * and an appended increasing integer at the end (val1, val2, etc.).
+     * 一个长度为 len 的 String 数组，其中填充了 val 中的（可能为 null）字符串，并在末尾附加了一个递增的整数（val1、val2 等）。
+     *
+     * @param len 生成的数组长度
+     * @param val 填充时所用字符串，每个元素都将附加一个递增的整数
+     * @return
      */
     public static String[] getStrings(int len, String val) {
         String[] strings = new String[len];
@@ -30,23 +39,31 @@ public class Utility {
     }
 
     /**
-     * @return a TupleDesc with n fields of type Type.INT_TYPE, each named
-     * name + n (name1, name2, etc.).
+     * 返回一个 TupleDesc，其中包含 n 个 {@link Type#INT_TYPE} 类型的字段，每个字段名为 name + n （name1、name2 等）。
+     *
+     * @param n
+     * @param name
+     * @return
      */
     public static TupleDesc getTupleDesc(int n, String name) {
         return new TupleDesc(getTypes(n), getStrings(n, name));
     }
 
     /**
-     * @return a TupleDesc with n fields of type Type.INT_TYPE
+     * 返回具有 n 个 {@link Type#INT_TYPE} 类型字段的 TupleDesc
+     *
+     * @param n 元组描述符的字段数
+     * @return
      */
     public static TupleDesc getTupleDesc(int n) {
         return new TupleDesc(getTypes(n));
     }
 
     /**
-     * @return a Tuple with a single IntField with value n and with
-     *   RecordId(HeapPageId(1,2), 3)
+     * 返回一个 Tuples，其中包含一个值为 n 且 RecordId(HeapPageId(1,2),3) 的 IntField
+     *
+     * @param n 填充时所用的整数
+     * @return
      */
     public static Tuple getHeapTuple(int n) {
         Tuple tup = new Tuple(getTupleDesc(1));
@@ -56,8 +73,10 @@ public class Utility {
     }
 
     /**
-     * @return a Tuple with an IntField for every element of tupdata
-     *   and RecordId(HeapPageId(1, 2), 3)
+     * 返回一个 Tuples，每个 tupdata 元素都有一个 IntField 和 RecordId(HeapPageId(1,2))3)
+     *
+     * @param tupdata
+     * @return
      */
     public static Tuple getHeapTuple(int[] tupdata) {
         Tuple tup = new Tuple(getTupleDesc(tupdata.length));
@@ -68,8 +87,11 @@ public class Utility {
     }
 
     /**
-     * @return a Tuple with a 'width' IntFields each with value n and
-     *   with RecordId(HeapPageId(1, 2), 3)
+     * 返回一个具有 'width' 个字段类型为 IntField 的 Tuple，每个 IntField 的值为 n 和 RecordId(HeapPageId(1,2),3)
+     *
+     * @param n
+     * @param width
+     * @return
      */
     public static Tuple getHeapTuple(int n, int width) {
         Tuple tup = new Tuple(getTupleDesc(width));
@@ -80,13 +102,14 @@ public class Utility {
     }
 
     /**
-     * @return a Tuple with a 'width' IntFields with the value tupledata[i]
-     *         in each field.
-     *         do not set it's RecordId, hence do not distinguish which
-     *         sort of file it belongs to.
+     * 返回一个具有 'width' 个字段类型为 IntField 的 Tuple，每个字段中的值为 tupledata[i]。不要设置它的 RecordId，因此不区分它属于哪种文件。
+     *
+     * @param tupledata
+     * @param width
+     * @return
      */
     public static Tuple getTuple(int[] tupledata, int width) {
-        if(tupledata.length != width) {
+        if (tupledata.length != width) {
             System.out.println("get Hash Tuple has the wrong length~");
             System.exit(1);
         }
@@ -97,13 +120,16 @@ public class Utility {
     }
 
     /**
-     * A utility method to create a new HeapFile with a single empty page,
-     * assuming the path does not already exist. If the path exists, the file
-     * will be overwritten. The new table will be added to the Catalog with
-     * the specified number of columns as IntFields.
+     * 一种实用程序方法，用于创建具有单个空页面的新 HeapFile，假设该路径尚不存在。
+     * 如果路径存在，则文件将被覆盖。新表将添加到 Catalog 中，并将指定的列数作为 IntField。
+     *
+     * @param path
+     * @param cols
+     * @return
+     * @throws IOException
      */
     public static HeapFile createEmptyHeapFile(String path, int cols)
-        throws IOException {
+            throws IOException {
         File f = new File(path);
         // touch the file
         FileOutputStream fos = new FileOutputStream(f);
@@ -125,31 +151,32 @@ public class Utility {
         return hf;
     }
 
-    /** Opens a HeapFile and adds it to the catalog.
+    /**
+     * 打开 HeapFile 并将其添加到目录中
      *
-     * @param cols number of columns in the table.
-     * @param f location of the file storing the table.
-     * @return the opened table.
+     * @param cols 表中的列数
+     * @param f    存储表的文件的位置
+     * @return 打开的表
      */
     public static HeapFile openHeapFile(int cols, File f) {
-        // create the HeapFile and add it to the catalog
-    	TupleDesc td = getTupleDesc(cols);
+        // 创建 HeapFile 并将其添加到目录中
+        TupleDesc td = getTupleDesc(cols);
         HeapFile hf = new HeapFile(f, td);
         Database.getCatalog().addTable(hf, UUID.randomUUID().toString());
         return hf;
     }
 
     public static HeapFile openHeapFile(int cols, String colPrefix, File f, TupleDesc td) {
-        // create the HeapFile and add it to the catalog
+        // 创建 HeapFile 并将其添加到目录中
         HeapFile hf = new HeapFile(f, td);
         Database.getCatalog().addTable(hf, UUID.randomUUID().toString());
         return hf;
     }
-    
+
     public static HeapFile openHeapFile(int cols, String colPrefix, File f) {
-        // create the HeapFile and add it to the catalog
-    	TupleDesc td = getTupleDesc(cols, colPrefix);
-    	return openHeapFile(cols, colPrefix, f, td);
+        // 创建 HeapFile 并将其添加到目录中
+        TupleDesc td = getTupleDesc(cols, colPrefix);
+        return openHeapFile(cols, colPrefix, f, td);
     }
 
     public static String listToString(List<Integer> list) {

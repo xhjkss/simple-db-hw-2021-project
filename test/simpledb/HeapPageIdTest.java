@@ -5,6 +5,7 @@ import junit.framework.JUnit4TestAdapter;
 import org.junit.Before;
 import org.junit.Test;
 
+import simpledb.common.Catalog;
 import simpledb.storage.HeapPageId;
 import simpledb.systemtest.SimpleDbTestBase;
 
@@ -14,28 +15,32 @@ public class HeapPageIdTest extends SimpleDbTestBase {
 
     private HeapPageId pid;
 
-    @Before public void createPid() {
+    @Before
+    public void createPid() {
         pid = new HeapPageId(1, 1);
     }
 
     /**
-     * Unit test for HeapPageId.getTableId()
+     * {@link HeapPageId#getTableId()} 的单元测试
      */
-    @Test public void getTableId() {
+    @Test
+    public void getTableId() {
         assertEquals(1, pid.getTableId());
     }
 
     /**
-     * Unit test for HeapPageId.pageno()
+     * {@link HeapPageId#getPageNumber()} 的单元测试
      */
-    @Test public void pageno() {
+    @Test
+    public void pageno() {
         assertEquals(1, pid.getPageNumber());
     }
 
     /**
-     * Unit test for HeapPageId.hashCode()
+     * {@link HeapPageId#hashCode()} 的单元测试
      */
-    @Test public void testHashCode() {
+    @Test
+    public void testHashCode() {
         int code1, code2;
 
         // NOTE(ghuo): the hashCode could be anything. test determinism,
@@ -52,9 +57,10 @@ public class HeapPageIdTest extends SimpleDbTestBase {
     }
 
     /**
-     * Unit test for HeapPageId.equals()
+     * {@link HeapPageId#equals(Object o)} 的单元测试
      */
-    @Test public void equals() {
+    @Test
+    public void equals() {
         HeapPageId pid1 = new HeapPageId(1, 1);
         HeapPageId pid1Copy = new HeapPageId(1, 1);
         HeapPageId pid2 = new HeapPageId(2, 2);

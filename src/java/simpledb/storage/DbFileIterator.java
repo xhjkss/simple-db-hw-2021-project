@@ -1,43 +1,49 @@
 package simpledb.storage;
+
 import simpledb.common.DbException;
 import simpledb.transaction.TransactionAbortedException;
 
 import java.util.*;
 
 /**
- * DbFileIterator is the iterator interface that all SimpleDB Dbfile should
- * implement.
+ * DbFileIterator 是所有 SimpleDB 中 DbFile 都应该实现的迭代器接口
  */
-public interface DbFileIterator{
+public interface DbFileIterator {
     /**
-     * Opens the iterator
-     * @throws DbException when there are problems opening/accessing the database.
-     */
-    void open()
-        throws DbException, TransactionAbortedException;
-
-    /** @return true if there are more tuples available, false if no more tuples or iterator isn't open. */
-    boolean hasNext()
-        throws DbException, TransactionAbortedException;
-
-    /**
-     * Gets the next tuple from the operator (typically implementing by reading
-     * from a child operator or an access method).
+     * 打开迭代器
      *
-     * @return The next tuple in the iterator.
-     * @throws NoSuchElementException if there are no more tuples
+     * @throws DbException                 当打开 或 访问数据库时出现问题，则抛出异常
+     * @throws TransactionAbortedException
      */
-    Tuple next()
-        throws DbException, TransactionAbortedException, NoSuchElementException;
+    void open() throws DbException, TransactionAbortedException;
 
     /**
-     * Resets the iterator to the start.
-     * @throws DbException When rewind is unsupported.
+     * @return 如果有更多元组可用，则为 true，如果没有更多元组或迭代器未打开，则为 false。
+     * @throws DbException
+     * @throws TransactionAbortedException
+     */
+    boolean hasNext() throws DbException, TransactionAbortedException;
+
+    /**
+     * 从运算符获取下一个 Tuple（通常通过从子运算符 或 访问方法读取来实现）。
+     *
+     * @return 迭代器中的下一个元组Tuple
+     * @throws DbException
+     * @throws TransactionAbortedException
+     * @throws NoSuchElementException      如果没有更多的 Tuples，则抛出异常
+     */
+    Tuple next() throws DbException, TransactionAbortedException, NoSuchElementException;
+
+    /**
+     * 将迭代器重置为 start
+     *
+     * @throws DbException                 当不支持倒带时，则抛出异常
+     * @throws TransactionAbortedException
      */
     void rewind() throws DbException, TransactionAbortedException;
 
     /**
-     * Closes the iterator.
+     * 关闭迭代器
      */
     void close();
 }

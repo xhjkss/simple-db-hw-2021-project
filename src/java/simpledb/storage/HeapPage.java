@@ -10,12 +10,10 @@ import java.util.*;
 import java.io.*;
 
 /**
- * Each instance of HeapPage stores data for one page of HeapFiles and 
- * implements the Page interface that is used by BufferPool.
+ * HeapPage 的每个实例都存储一页 HeapFile 的数据，并实现 BufferPool 使用的 Page 接口。
  *
  * @see HeapFile
  * @see BufferPool
- *
  */
 public class HeapPage implements Page {
 
@@ -25,42 +23,58 @@ public class HeapPage implements Page {
     final Tuple[] tuples;
     final int numSlots;
 
+    /**
+     * oldData 的作用见 setBeforeImage() 和 getBeforeImage() 方法
+     * 如果一个 HeapPage 在修改前调用 setBeforeImage() ,就能将当前的数据保留下来
+     * 在修改后，通过 getBeforeImage() 获得修改前的 HeapPage
+     */
     byte[] oldData;
-    private final Byte oldDataLock= (byte) 0;
+    private final Byte oldDataLock = (byte) 0;
 
     /**
-     * Create a HeapPage from a set of bytes of data read from disk.
-     * The format of a HeapPage is a set of header bytes indicating
-     * the slots of the page that are in use, some number of tuple slots.
-     *  Specifically, the number of tuples is equal to: <p>
-     *          floor((BufferPool.getPageSize()*8) / (tuple size * 8 + 1))
-     * <p> where tuple size is the size of tuples in this
-     * database table, which can be determined via {@link Catalog#getTupleDesc}.
-     * The number of 8-bit header words is equal to:
+     * 从磁盘读取的字节数据创建 HeapPage。
+     * HeapPage 的格式由一组头部字节（表示页面上已使用的槽位）和若干元组槽位组成。具体而言：
      * <p>
-     *      ceiling(no. tuple slots / 8)
+     * 元组的数量等于：floor(BufferPool.getPageSize() * 8) / (tupleSize * 8 + 1)
+     * 其中，tupleSize由数据库表中元组的结构定义，可通过 {@link Catalog#getTupleDesc} 获取
      * <p>
+     * 头部占用的字节数（即头部字节数）等于：
+     * ceiling(元组槽数 / 8)
+     *
+     * @param id
+     * @param data
+     * @throws IOException
      * @see Database#getCatalog
      * @see Catalog#getTupleDesc
      * @see BufferPool#getPageSize()
      */
     public HeapPage(HeapPageId id, byte[] data) throws IOException {
+        /**
+         * TODO:
+         *  疑问：通过计算得到的字节数是否会超过指定的页面大小？
+         *  AI回答：
+         *      通过动态计算元组数量和头部大小，并在序列化时填充。
+         *      HeapPage的结构保证了无论元组大小如何，最终页数据都不会超过指定的页大小（如4096字节）。
+         *      这种设计充分利用了页的容量，同时避免了溢出。
+         *  一句话总结：这样的堆文件页面结构设计不会出现页面溢出现象
+         */
         this.pid = id;
         this.td = Database.getCatalog().getTupleDesc(id.getTableId());
         this.numSlots = getNumTuples();
         DataInputStream dis = new DataInputStream(new ByteArrayInputStream(data));
 
-        // allocate and read the header slots of this page
+        // 分配并读取此页面的头部槽位
         header = new byte[getHeaderSize()];
-        for (int i=0; i<header.length; i++)
+        for (int i = 0; i < header.length; i++) {
             header[i] = dis.readByte();
-        
+        }
+
         tuples = new Tuple[numSlots];
-        try{
-            // allocate and read the actual records of this page
-            for (int i=0; i<tuples.length; i++)
-                tuples[i] = readNextTuple(dis,i);
-        }catch(NoSuchElementException e){
+        try {
+            // 分配并读取此页面的实际记录数据
+            for (int i = 0; i < tuples.length; i++)
+                tuples[i] = readNextTuple(dis, i);
+        } catch (NoSuchElementException e) {
             e.printStackTrace();
         }
         dis.close();
@@ -68,36 +82,42 @@ public class HeapPage implements Page {
         setBeforeImage();
     }
 
-    /** Retrieve the number of tuples on this page.
-        @return the number of tuples on this page
-    */
-    private int getNumTuples() {        
-        // some code goes here
-        return 0;
-
+    /**
+     * 检索此页上的元组数
+     * 元组的数量等于：floor(BufferPool.getPageSize() * 8) / (tuple size * 8 + 1)
+     *
+     * @return 此页上的元组数
+     */
+    private int getNumTuples() {
+        if (numSlots != 0) {
+            return numSlots;
+        }
+        // int 的四则运算就是向下取整的
+        int numTuples = (BufferPool.getPageSize() * 8) / (td.getSize() * 8 + 1);
+        return numTuples;
     }
 
     /**
-     * Computes the number of bytes in the header of a page in a HeapFile with each tuple occupying tupleSize bytes
-     * @return the number of bytes in the header of a page in a HeapFile with each tuple occupying tupleSize bytes
+     * 计算堆文件（HeapFile）中页面头部所占的字节数，假设每个元组占用 tupleSize 字节
+     * 头部占用的字节数（即头部字节数）等于：ceiling(元组槽数 / 8)
+     *
+     * @return 返回堆文件中页面头部的字节数（基于每个元组占用 tupleSize 字节的条件）
      */
-    private int getHeaderSize() {        
-        
-        // some code goes here
-        return 0;
-                 
+    private int getHeaderSize() {
+        int headerSize = (int) Math.ceil(getNumTuples() / 8.0);
+        return headerSize;
     }
-    
-    /** Return a view of this page before it was modified
-        -- used by recovery */
-    public HeapPage getBeforeImage(){
+
+    /**
+     * @return 返回此页在修改之前的镜像 -- 用于恢复
+     */
+    public HeapPage getBeforeImage() {
         try {
             byte[] oldDataRef = null;
-            synchronized(oldDataLock)
-            {
+            synchronized (oldDataLock) {
                 oldDataRef = oldData;
             }
-            return new HeapPage(pid,oldDataRef);
+            return new HeapPage(pid, oldDataRef);
         } catch (IOException e) {
             e.printStackTrace();
             //should never happen -- we parsed it OK before!
@@ -105,30 +125,34 @@ public class HeapPage implements Page {
         }
         return null;
     }
-    
+
     public void setBeforeImage() {
-        synchronized(oldDataLock)
-        {
-        oldData = getPageData().clone();
+        synchronized (oldDataLock) {
+            oldData = getPageData().clone();
         }
     }
 
+
     /**
-     * @return the PageId associated with this page.
+     * @return 与此页面关联的 PageId
      */
     public HeapPageId getId() {
-    // some code goes here
-    throw new UnsupportedOperationException("implement this");
+        return pid;
     }
 
     /**
-     * Suck up tuples from the source file.
+     * 从源文件中读取对应位置的元组
+     *
+     * @param dis
+     * @param slotId
+     * @return
+     * @throws NoSuchElementException
      */
     private Tuple readNextTuple(DataInputStream dis, int slotId) throws NoSuchElementException {
-        // if associated bit is not set, read forward to the next tuple, and
-        // return null.
+        // 如果对应的槽位未被占用（标记位未设置），则跳过该元组的数据，并返回 null。
         if (!isSlotUsed(slotId)) {
-            for (int i=0; i<td.getSize(); i++) {
+            // 读取一个元组的数据，但是并没有使用，只是跳过这部分数据，移动读取指针
+            for (int i = 0; i < td.getSize(); i++) {
                 try {
                     dis.readByte();
                 } catch (IOException e) {
@@ -138,12 +162,12 @@ public class HeapPage implements Page {
             return null;
         }
 
-        // read fields in the tuple
+        // 读取元组中的字段数据
         Tuple t = new Tuple(td);
         RecordId rid = new RecordId(pid, slotId);
         t.setRecordId(rid);
         try {
-            for (int j=0; j<td.numFields(); j++) {
+            for (int j = 0; j < td.numFields(); j++) {
                 Field f = td.getFieldType(j).parse(dis);
                 t.setField(j, f);
             }
@@ -156,22 +180,18 @@ public class HeapPage implements Page {
     }
 
     /**
-     * Generates a byte array representing the contents of this page.
-     * Used to serialize this page to disk.
-     * <p>
-     * The invariant here is that it should be possible to pass the byte
-     * array generated by getPageData to the HeapPage constructor and
-     * have it produce an identical HeapPage object.
+     * 生成一个字节数组，表示此页面的内容。用于将此页面序列化到磁盘。
+     * 这里的不变量是，应该可以将 getPageData 生成的字节数组传递给 HeapPage 构造函数，并让它生成相同的 HeapPage 对象。
      *
+     * @return 此页面对应的字节数组
      * @see #HeapPage
-     * @return A byte array correspond to the bytes of this page.
      */
     public byte[] getPageData() {
         int len = BufferPool.getPageSize();
         ByteArrayOutputStream baos = new ByteArrayOutputStream(len);
         DataOutputStream dos = new DataOutputStream(baos);
 
-        // create the header of the page
+        // 生成页面的头部数据
         for (byte b : header) {
             try {
                 dos.writeByte(b);
@@ -181,12 +201,11 @@ public class HeapPage implements Page {
             }
         }
 
-        // create the tuples
-        for (int i=0; i<tuples.length; i++) {
-
-            // empty slot
+        // 生成元组数据
+        for (int i = 0; i < tuples.length; i++) {
+            // 处理空槽，每个字节填充0
             if (!isSlotUsed(i)) {
-                for (int j=0; j<td.getSize(); j++) {
+                for (int j = 0; j < td.getSize(); j++) {
                     try {
                         dos.writeByte(0);
                     } catch (IOException e) {
@@ -197,20 +216,20 @@ public class HeapPage implements Page {
                 continue;
             }
 
-            // non-empty slot
-            for (int j=0; j<td.numFields(); j++) {
+            // 处理正常使用的槽
+            for (int j = 0; j < td.numFields(); j++) {
                 Field f = tuples[i].getField(j);
                 try {
                     f.serialize(dos);
-                
                 } catch (IOException e) {
                     e.printStackTrace();
                 }
             }
         }
 
-        // padding
-        int zerolen = BufferPool.getPageSize() - (header.length + td.getSize() * tuples.length); //- numSlots * td.getSize();
+        // 填充剩余的字节，每个字节填充0，补零
+        // 填充0字节的个数 zerolen = BufferPool.getPageSize() - numSlots * td.getSize();
+        int zerolen = BufferPool.getPageSize() - (header.length + td.getSize() * tuples.length);
         byte[] zeroes = new byte[zerolen];
         try {
             dos.write(zeroes, 0, zerolen);
@@ -223,30 +242,26 @@ public class HeapPage implements Page {
         } catch (IOException e) {
             e.printStackTrace();
         }
-
         return baos.toByteArray();
     }
 
     /**
-     * Static method to generate a byte array corresponding to an empty
-     * HeapPage.
-     * Used to add new, empty pages to the file. Passing the results of
-     * this method to the HeapPage constructor will create a HeapPage with
-     * no valid tuples in it.
+     * Static 方法生成与空 HeapPage 对应的字节数组。
+     * 用于向文件添加新的空白页。将此方法的结果传递给 HeapPage 构造函数将创建一个 HeapPage，其中没有有效的 Tuples。
      *
-     * @return The returned ByteArray.
+     * @return 空页面对应的字节数组
      */
     public static byte[] createEmptyPageData() {
         int len = BufferPool.getPageSize();
-        return new byte[len]; //all 0
+        // 每个字节都是0
+        return new byte[len];
     }
 
     /**
-     * Delete the specified tuple from the page; the corresponding header bit should be updated to reflect
-     *   that it is no longer stored on any page.
-     * @throws DbException if this tuple is not on this page, or tuple slot is
-     *         already empty.
-     * @param t The tuple to delete
+     * 从页面中删除指定的元组，应更新相应的 Header 位，以反映它不再存储在任何页面上。
+     *
+     * @param t 要删除的元组
+     * @throws DbException 如果此 Tuples 不在此页面上，或者 Tuple 插槽已为空，则抛出异常。
      */
     public void deleteTuple(Tuple t) throws DbException {
         // some code goes here
@@ -254,11 +269,10 @@ public class HeapPage implements Page {
     }
 
     /**
-     * Adds the specified tuple to the page;  the tuple should be updated to reflect
-     *  that it is now stored on this page.
-     * @throws DbException if the page is full (no empty slots) or tupledesc
-     *         is mismatch.
-     * @param t The tuple to add.
+     * 将指定的 Tuple 添加到页面，应该更新 Tuple 以反映它现在存储在此页面上。
+     *
+     * @param t 要添加的元组
+     * @throws DbException 如果页面已满（没有空槽）或 Tupledesc 不匹配，则抛出异常。
      */
     public void insertTuple(Tuple t) throws DbException {
         // some code goes here
@@ -266,41 +280,76 @@ public class HeapPage implements Page {
     }
 
     /**
-     * Marks this page as dirty/not dirty and record that transaction
-     * that did the dirtying
+     * 将此页面标记为脏 或 非脏，并记录执行脏污的事务
+     *
+     * @param dirty 页面是否被修改，即是否脏
+     * @param tid   事务id
      */
     public void markDirty(boolean dirty, TransactionId tid) {
         // some code goes here
-	// not necessary for lab1
+        // not necessary for lab1
     }
 
     /**
-     * Returns the tid of the transaction that last dirtied this page, or null if the page is not dirty
+     * @return 返回上次弄脏此页面的事务的 tid，如果页面不是脏的，则返回 null。
      */
     public TransactionId isDirty() {
         // some code goes here
-	// Not necessary for lab1
-        return null;      
+        // Not necessary for lab1
+        return null;
     }
 
     /**
-     * Returns the number of empty slots on this page.
+     * @return 返回此页面上的空槽数。
      */
     public int getNumEmptySlots() {
-        // some code goes here
-        return 0;
+        int emptySlots = 0;
+        for (int i = 0; i < getNumTuples(); i++) {
+            if (!isSlotUsed(i)) {
+                emptySlots++;
+            }
+        }
+        return emptySlots;
     }
 
     /**
-     * Returns true if associated slot on this page is filled.
+     * @param i 槽的索引
+     * @return 如果此页上的关联槽已填充，则返回 true，否则返回 false。
      */
     public boolean isSlotUsed(int i) {
-        // some code goes here
-        return false;
+        /**
+         * TODO:
+         *  样例数据分析：
+         *  因为头部字节数是通过ceil(槽数(元组数量) / 8)计算的，所以头部的最后一个字节可能会有一些无效的bit，不是每一位bit都是有效的，所以需要进一步计算来判断
+         *  如果元组数量是18，通过上取整计算得到头部字节数是3，最后一个字节存在一些无效数据，通过18 % 8 = 2，说明最后一个字节的有效bit数是2，有6个无效数据
+         *  最终计算结果对应的字节数组为[11111111, 11111111, 00000011]
+         */
+
+        // 计算在第几个字节
+        int byteIndex = i / 8;
+        // 计算在该字节的第几位，从右往左算(这是因为JVM用big-ending)
+        int bitIndex = i % 8;
+        return getBit(header[byteIndex], bitIndex) == 1;
     }
 
     /**
-     * Abstraction to fill or clear a slot on this page.
+     * 从字节中获取指定位置的 bit，并转成 int(结果只能是0, 1二者其一)
+     *
+     * @param target
+     * @param posInByte 范围为0-7，从右往左算，因为JVM用big-ending
+     * @return target从右往左偏移量pos处的bit
+     */
+    private int getBit(byte target, int posInByte) {
+        // 1对应字节的二进制数据为00000001，通过将指定位置的bit移动到末尾与1进行与运算，即可获取对应bit的值
+        int bit = (target >> posInByte) & 1;
+        return bit;
+    }
+
+    /**
+     * 用于填充或清除此页面上的槽的bit标注位
+     *
+     * @param i     槽的索引
+     * @param value true 表示槽已使用，false 表示槽未使用
      */
     private void markSlotUsed(int i, boolean value) {
         // some code goes here
@@ -308,13 +357,47 @@ public class HeapPage implements Page {
     }
 
     /**
-     * @return an iterator over all tuples on this page (calling remove on this iterator throws an UnsupportedOperationException)
-     * (note that this iterator shouldn't return tuples in empty slots!)
+     * @return 此页面上所有 Tuple 的迭代器(在此迭代器上调用 remove 会引发 UnsupportedOperationException)(请注意，此迭代器不应返回空槽中的 Tuple)
      */
     public Iterator<Tuple> iterator() {
-        // some code goes here
-        return null;
+        return new UsedTupleIterator();
     }
 
+    /**
+     * TODO: 使用private且不能使用static关键字表示该类，该类就只能在其所在的类(这里指HeapPage)中使用，则其可以使用其所在的类的相关方法和属性
+     */
+    private class UsedTupleIterator implements Iterator<Tuple> {
+
+        /**
+         * 当前迭代器的下标索引，表示第几个正常使用的元组
+         */
+        private int usedTuplesIndex = 0;
+        /**
+         * tuples数组的下标索引
+         */
+        private int tuplesIndex = 0;
+        /**
+         * 正常使用的元组数量
+         */
+        private int numUsedTuples = getNumTuples() - getNumEmptySlots();
+
+        @Override
+        public boolean hasNext() {
+            return tuplesIndex < getNumTuples() && usedTuplesIndex < numUsedTuples;
+        }
+
+        @Override
+        public Tuple next() {
+            if (!hasNext()) {
+                return null;
+            }
+
+            // 直到找到在使用的(对应的slot非空的)tuple
+            while (!isSlotUsed(tuplesIndex)) tuplesIndex++;
+
+            usedTuplesIndex++;
+            return tuples[tuplesIndex++];
+        }
+    }
 }
 

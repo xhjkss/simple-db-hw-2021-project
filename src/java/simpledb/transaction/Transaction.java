@@ -5,10 +5,8 @@ import simpledb.common.Database;
 import java.io.*;
 
 /**
- * Transaction encapsulates information about the state of
- * a transaction and manages transaction commit / abort.
+ * 事务封装有关事务状态的信息并管理事务提交 或 中止
  */
-
 public class Transaction {
     private final TransactionId tid;
     volatile boolean started = false;
@@ -17,7 +15,9 @@ public class Transaction {
         tid = new TransactionId();
     }
 
-    /** Start the transaction running */
+    /**
+     * 启动事务运行
+     */
     public void start() {
         started = true;
         try {
@@ -31,17 +31,30 @@ public class Transaction {
         return tid;
     }
 
-    /** Finish the transaction */
+    /**
+     * 提交事务
+     *
+     * @throws IOException
+     */
     public void commit() throws IOException {
         transactionComplete(false);
     }
 
-    /** Finish the transaction */
+    /**
+     * 中止事务
+     *
+     * @throws IOException
+     */
     public void abort() throws IOException {
         transactionComplete(true);
     }
 
-    /** Handle the details of transaction commit / abort */
+    /**
+     * 处理事务提交 或 中止的详细信息
+     *
+     * @param abort
+     * @throws IOException
+     */
     public void transactionComplete(boolean abort) throws IOException {
 
         if (started) {

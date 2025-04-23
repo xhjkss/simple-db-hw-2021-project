@@ -1,5 +1,6 @@
 package simpledb.systemtest;
 
+import simpledb.common.Catalog;
 import simpledb.common.Database;
 import simpledb.common.DbException;
 import simpledb.common.Utility;
@@ -20,17 +21,18 @@ import org.junit.Test;
 import simpledb.transaction.TransactionAbortedException;
 import simpledb.transaction.TransactionId;
 
+
 /**
- * Dumps the contents of a table.
- * args[1] is the number of columns.  E.g., if it's 5, then ScanTest will end
- * up dumping the contents of f4.0.txt.
+ * 转储表的内容。
+ * args[1] 是列数。例如，如果该值为5，则 ScanTest 最终将转储 f4.0.txt 文件的内容。
  */
 public class ScanTest extends SimpleDbTestBase {
     private final static Random r = new Random();
 
-    /** Tests the scan operator for a table with the specified dimensions. */
-    private void validateScan(int[] columnSizes, int[] rowSizes)
-            throws IOException, DbException, TransactionAbortedException {
+    /**
+     * 测试针对指定维度表的扫描操作符。
+     */
+    private void validateScan(int[] columnSizes, int[] rowSizes) throws IOException, DbException, TransactionAbortedException {
         for (int columns : columnSizes) {
             for (int rows : rowSizes) {
                 List<List<Integer>> tuples = new ArrayList<>();
@@ -41,16 +43,22 @@ public class ScanTest extends SimpleDbTestBase {
         }
     }
 
-    /** Scan 1-4 columns. */
-    @Test public void testSmall() throws IOException, DbException, TransactionAbortedException {
+    /**
+     * 扫描 1-4 列
+     */
+    @Test
+    public void testSmall() throws IOException, DbException, TransactionAbortedException {
         int[] columnSizes = new int[]{1, 2, 3, 4};
         int[] rowSizes =
                 new int[]{0, 1, 2, 511, 512, 513, 1023, 1024, 1025, 4096 + r.nextInt(4096)};
         validateScan(columnSizes, rowSizes);
     }
 
-    /** Test that rewinding a SeqScan iterator works. */
-    @Test public void testRewind() throws IOException, DbException, TransactionAbortedException {
+    /**
+     * {@link SeqScan#rewind()} 的单元测试
+     */
+    @Test
+    public void testRewind() throws IOException, DbException, TransactionAbortedException {
         List<List<Integer>> tuples = new ArrayList<>();
         HeapFile f = SystemTestUtil.createRandomHeapFile(2, 1000, null, tuples);
 
@@ -73,11 +81,14 @@ public class ScanTest extends SimpleDbTestBase {
         Database.getBufferPool().transactionComplete(tid);
     }
 
-    /** Verifies that the buffer pool is actually caching data.
-     * @throws TransactionAbortedException
-     * @throws DbException */
-    @Test public void testCache() throws IOException, DbException, TransactionAbortedException {
-        /* Counts the number of readPage operations. */
+    /**
+     * 验证缓冲池是否实际缓存了数据。
+     */
+    @Test
+    public void testCache() throws IOException, DbException, TransactionAbortedException {
+        /**
+         * 统计 readPage 操作的执行次数
+         */
         class InstrumentedHeapFile extends HeapFile {
             public InstrumentedHeapFile(File f, TupleDesc td) {
                 super(f, td);
@@ -92,28 +103,31 @@ public class ScanTest extends SimpleDbTestBase {
             public int readCount = 0;
         }
 
-        // Create the table
+        // 创建数据表
         final int PAGES = 30;
         List<List<Integer>> tuples = new ArrayList<>();
-        File f = SystemTestUtil.createRandomHeapFileUnopened(1, 992*PAGES, 1000, null, tuples);
+        File f = SystemTestUtil.createRandomHeapFileUnopened(1, 992 * PAGES, 1000, null, tuples);
         TupleDesc td = Utility.getTupleDesc(1);
         InstrumentedHeapFile table = new InstrumentedHeapFile(f, td);
         Database.getCatalog().addTable(table, SystemTestUtil.getUUID());
 
-        // Scan the table once
+        // 执行全表扫描
         SystemTestUtil.matchTuples(table, tuples);
         assertEquals(PAGES, table.readCount);
         table.readCount = 0;
 
-        // Scan the table again: all pages should be cached
+        // 再次扫描表，所有数据页应已被缓存
         SystemTestUtil.matchTuples(table, tuples);
         assertEquals(0, table.readCount);
     }
 
-    /** Verifies SeqScan's getTupleDesc prefixes the table name + "." to the field names
-     * @throws IOException
+    /**
+     * 验证 SeqScan 的 getTupleDesc 方法是否会在字段名前添加表名 + "."前缀
+     * <p>
+     * {@link SeqScan#getTupleDesc()} 的单元测试
      */
-    @Test public void testTupleDesc() throws IOException {
+    @Test
+    public void testTupleDesc() throws IOException {
         List<List<Integer>> tuples = new ArrayList<>();
         HeapFile f = SystemTestUtil.createRandomHeapFile(2, 1000, null, tuples, "test");
 
@@ -130,11 +144,13 @@ public class ScanTest extends SimpleDbTestBase {
 
         // Check each field for the appropriate tableAlias. prefix
         for (int i = 0; i < original.numFields(); i++) {
-           assertEquals(prefix + "." + original.getFieldName(i), prefixed.getFieldName(i));
+            assertEquals(prefix + "." + original.getFieldName(i), prefixed.getFieldName(i));
         }
     }
 
-    /** Make test compatible with older version of ant. */
+    /**
+     * Make test compatible with older version of ant.
+     */
     public static junit.framework.Test suite() {
         return new junit.framework.JUnit4TestAdapter(ScanTest.class);
     }

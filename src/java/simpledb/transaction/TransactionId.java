@@ -4,7 +4,7 @@ import java.io.Serializable;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * TransactionId is a class that contains the identifier of a transaction.
+ * TransactionId 是包含事务标识符的类
  */
 public class TransactionId implements Serializable {
 
