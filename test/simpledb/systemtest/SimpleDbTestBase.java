@@ -4,17 +4,18 @@ import org.junit.Before;
 
 import simpledb.common.Database;
 
+
 /**
- * Base class for all SimpleDb test classes. 
- * @author nizam
- *
+ * 所有 SimpleDb 测试类的基类
  */
 public class SimpleDbTestBase {
-	/**
-	 * Reset the database before each test is run.
-	 */
-	@Before	public void setUp() throws Exception {					
-		Database.reset();
-	}
-	
+
+    /**
+     * 在运行每个测试之前重置数据库
+     */
+    @Before
+    public void setUp() throws Exception {
+        Database.reset();
+    }
+
 }
