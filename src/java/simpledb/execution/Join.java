@@ -192,7 +192,7 @@ public class Join extends Operator {
     }
 
     /**
-     * 使用排序合并连接得到对应的元组迭代器
+     * 使用排序合并连接得到对应的元组迭代器，TODO:这里没有使用外部排序归并连接
      */
     private TupleIterator cacheBasedSortMergeJoin() throws TransactionAbortedException, DbException {
         ArrayList<Tuple> tuples = new ArrayList<>();
@@ -287,6 +287,15 @@ public class Join extends Operator {
         return new TupleIterator(tupleDesc, tuples);
     }
 
+    /**
+     * 排序合并操作
+     *
+     * @param tuples 迭代器使用的元组列表
+     * @param tuples1 待排序合并的元组数组1
+     * @param tuples2 待排序合并的元组数组2
+     * @param length1 待排序合并的元组数组1的实际元组长度，若为null，则使用tuples1的长度，即tuples1是满的
+     * @param length2 待排序合并的元组数组2的实际元组长度，若为null，则使用tuples2的长度，即tuples2是满的
+     */
     private void sortMergeJoin(ArrayList<Tuple> tuples, Tuple[] tuples1, Tuple[] tuples2, Integer length1, Integer length2) {
         // 对传入的元组进行排序
         // 获取待排序元组数组的长度
@@ -407,6 +416,8 @@ public class Join extends Operator {
                 throw new RuntimeException("JoinPredicate is Illegal");
         }
     }
+
+
 
     /**
      * 合并两个元组，返回一个新的元组。

@@ -1,138 +1,214 @@
 package simpledb.execution;
 
 import simpledb.common.DbException;
+import simpledb.common.Type;
 import simpledb.storage.Tuple;
 import simpledb.storage.TupleDesc;
+import simpledb.storage.TupleIterator;
 import simpledb.transaction.TransactionAbortedException;
 
 import java.util.NoSuchElementException;
 
 
 /**
- * The Aggregation operator that computes an aggregate (e.g., sum, avg, max,
- * min). Note that we only support aggregates over a single column, grouped by a
- * single column.
+ * 聚合操作符，用于计算聚合值（如求和、平均、最大值、最小值等）。
+ * 注意：当前仅支持对单列进行聚合，并按单列分组。
  */
 public class Aggregate extends Operator {
 
     private static final long serialVersionUID = 1L;
 
     /**
-     * Constructor.
+     * 子操作符
+     */
+    private OpIterator child;
+    /**
+     * 分组字段索引
+     */
+    private int groupField;
+    /**
+     * 聚合字段索引
+     */
+    private int aggregateField;
+    /**
+     * 聚合操作符
+     */
+    private Aggregator.Op op;
+    /**
+     * 元组描述
+     */
+    private TupleDesc tupleDesc;
+    /**
+     * 聚合器
+     */
+    private Aggregator aggregator;
+    /**
+     * 迭代器，用于遍历聚合结果
+     */
+    private OpIterator tupleIterator;
+
+    /**
+     * 构造函数
      * <p>
-     * Implementation hint: depending on the type of afield, you will want to
-     * construct an {@link IntegerAggregator} or {@link StringAggregator} to help
-     * you with your implementation of readNext().
+     * 实现提示：根据 afield 的类型，您需要构造一个{@link IntegerAggregator} 或 {@link StringAggregator} 来帮助实现 readNext() 方法。
      *
-     * @param child  The OpIterator that is feeding us tuples.
-     * @param afield The column over which we are computing an aggregate.
-     * @param gfield The column over which we are grouping the result, or -1 if
-     *               there is no grouping
-     * @param aop    The aggregation operator to use
+     * @param child  提供元组的操作迭代器
+     * @param afield 计算聚合值的列
+     * @param gfield 用于结果分组的列（无分组时为 -1）
+     * @param aop    使用的聚合操作符
      */
     public Aggregate(OpIterator child, int afield, int gfield, Aggregator.Op aop) {
-        // some code goes here
+        this.child = child;
+        this.aggregateField = afield;
+        this.groupField = gfield;
+        this.op = aop;
+        initTupleDesc();
+        initAggregator();
+        initTupleIterator();
     }
 
     /**
-     * @return If this aggregate is accompanied by a groupby, return the groupby
-     * field index in the <b>INPUT</b> tuples. If not, return
-     * {@link Aggregator#NO_GROUPING}
+     * 初始化元组描述
+     */
+    private void initTupleDesc() {
+        TupleDesc childTd = child.getTupleDesc();
+        String[] fieldNames;
+        Type[] fieldTypes;
+        if (groupField == Aggregator.NO_GROUPING) {
+            fieldNames = new String[]{childTd.getFieldName(aggregateField)};
+            fieldTypes = new Type[]{childTd.getFieldType(aggregateField)};
+        } else {
+            fieldNames = new String[]{childTd.getFieldName(groupField), childTd.getFieldName(aggregateField)};
+            fieldTypes = new Type[]{childTd.getFieldType(groupField), childTd.getFieldType(aggregateField)};
+        }
+        this.tupleDesc = new TupleDesc(fieldTypes, fieldNames);
+    }
+
+    /**
+     * 初始化聚合器
+     */
+    private void initAggregator() {
+        // 根据聚合字段类型创建相应的聚合器
+        Type groupFiledType = groupField == -1 ? null : child.getTupleDesc().getFieldType(groupField);
+        Type aggregateFieldType = child.getTupleDesc().getFieldType(aggregateField);
+        switch (aggregateFieldType) {
+            case INT_TYPE:
+                this.aggregator = new IntegerAggregator(groupField, groupFiledType, aggregateField, op);
+                break;
+            case STRING_TYPE:
+                this.aggregator = new StringAggregator(groupField, groupFiledType, aggregateField, op);
+                break;
+            default:
+                throw new IllegalArgumentException("Unsupported aggregate field type: " + aggregateFieldType);
+        }
+    }
+
+    /**
+     * 初始化聚合器
+     */
+    private void initTupleIterator() {
+        try {
+            child.open();
+            while (child.hasNext()) {
+                Tuple tuple = child.next();
+                aggregator.mergeTupleIntoGroup(tuple);
+            }
+            tupleIterator = aggregator.iterator();
+        } catch (DbException | TransactionAbortedException e) {
+            throw new RuntimeException("Failed to init tupleIterator", e);
+        } finally {
+            child.close();
+        }
+
+    }
+
+    /**
+     * @return 如果该聚合操作包含分组，则返回输入元组中的分组字段索引，否则返回 {@link Aggregator#NO_GROUPING}
      */
     public int groupField() {
-        // some code goes here
-        return -1;
+        return groupField;
     }
 
     /**
-     * @return If this aggregate is accompanied by a group by, return the name
-     * of the groupby field in the <b>OUTPUT</b> tuples. If not, return
-     * null;
+     * @return 如果该聚合操作包含分组，则返回输出元组中的分组字段名称，否则返回 null
      */
     public String groupFieldName() {
-        // some code goes here
-        return null;
+        return child.getTupleDesc().getFieldName(groupField);
     }
 
     /**
-     * @return the aggregate field
+     * @return 返回聚合字段
      */
     public int aggregateField() {
-        // some code goes here
-        return -1;
+        return aggregateField;
     }
 
     /**
-     * @return return the name of the aggregate field in the <b>OUTPUT</b>
-     * tuples
+     * @return 返回输出元组中的聚合字段名称
      */
     public String aggregateFieldName() {
-        // some code goes here
-        return null;
+        return child.getTupleDesc().getFieldName(aggregateField);
     }
 
     /**
-     * @return return the aggregate operator
+     * @return 返回聚合操作符
      */
     public Aggregator.Op aggregateOp() {
-        // some code goes here
-        return null;
+        return op;
     }
 
     public static String nameOfAggregatorOp(Aggregator.Op aop) {
         return aop.toString();
     }
 
-    public void open() throws NoSuchElementException, DbException,
-            TransactionAbortedException {
-        // some code goes here
+    public void open() throws NoSuchElementException, DbException, TransactionAbortedException {
+        super.open();
+        tupleIterator.open();
     }
 
     /**
-     * Returns the next tuple. If there is a group by field, then the first
-     * field is the field by which we are grouping, and the second field is the
-     * result of computing the aggregate. If there is no group by field, then
-     * the result tuple should contain one field representing the result of the
-     * aggregate. Should return null if there are no more tuples.
+     * 返回下一个元组。
+     * 如果存在分组字段，则：第一个字段是分组依据字段，第二个字段是聚合计算结果。
+     * 若无分组字段，则结果元组应只包含一个表示聚合结果的字段。
+     * 当没有更多元组时返回null。
      */
     protected Tuple fetchNext() throws TransactionAbortedException, DbException {
-        // some code goes here
-        return null;
+        return tupleIterator.hasNext() ? tupleIterator.next() : null;
     }
 
     public void rewind() throws DbException, TransactionAbortedException {
-        // some code goes here
+        tupleIterator.rewind();
     }
 
     /**
-     * Returns the TupleDesc of this Aggregate. If there is no group by field,
-     * this will have one field - the aggregate column. If there is a group by
-     * field, the first field will be the group by field, and the second will be
-     * the aggregate value column.
+     * 返回当前聚合操作的元组描述。
+     * 若无分组字段，则只包含一个字段（聚合列）。
+     * 若存在分组字段，则第一个字段为分组字段，第二个字段为聚合值列。
      * <p>
-     * The name of an aggregate column should be informative. For example:
-     * "aggName(aop) (child_td.getFieldName(afield))" where aop and afield are
-     * given in the constructor, and child_td is the TupleDesc of the child
-     * iterator.
+     * 聚合列的名称应具有描述性，格式示例：
+     * "aggName(aop) (child_td.getFieldName(afield))"
+     * 其中aop和afield来自构造函数，child_td表示子迭代器的元组描述。
      */
     public TupleDesc getTupleDesc() {
-        // some code goes here
-        return null;
+        return tupleDesc;
     }
 
     public void close() {
-        // some code goes here
+        super.close();
+        tupleIterator.close();
     }
 
     @Override
     public OpIterator[] getChildren() {
-        // some code goes here
-        return null;
+        return new OpIterator[]{child};
     }
 
     @Override
     public void setChildren(OpIterator[] children) {
-        // some code goes here
+        if (children.length != 1) {
+            throw new IllegalArgumentException("Aggregate operator should have only one child");
+        }
+        this.child = children[0];
     }
 
 }
