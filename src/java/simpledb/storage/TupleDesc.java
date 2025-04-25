@@ -46,7 +46,9 @@ public class TupleDesc implements Serializable {
                 TDItem another = (TDItem) o;
                 // 因为fieldName可能为null,所以都为null时视为name相同
                 boolean nameEquals = (fieldName == null && another.fieldName == null)
-                        || fieldName.equals(another.fieldName);
+                        || (fieldName == null && another.fieldName != null && another.fieldName.equals(".null"))
+                        || (fieldName != null && another.fieldName == null && fieldName.equals(".null"))
+                        || (fieldName != null && another.fieldName != null && fieldName.equals(another.fieldName));
                 boolean typeEquals = fieldType.equals(another.fieldType);
                 return nameEquals && typeEquals;
             }

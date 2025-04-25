@@ -18,18 +18,17 @@ public class TupleIterator implements OpIterator {
     /**
      * 从指定的 Iterable 和指定的 Descriptors 构造一个迭代器
      *
-     * @param td 元组描述符
+     * @param td     元组描述符
      * @param tuples 要迭代的元组集
      */
     public TupleIterator(TupleDesc td, Iterable<Tuple> tuples) {
         this.td = td;
         this.tuples = tuples;
 
-        // check that all tuples are the right TupleDesc
+        // 检查所有元组是否都是正确的 TupleDesc
         for (Tuple t : tuples) {
             if (!t.getTupleDesc().equals(td))
-                throw new IllegalArgumentException(
-                        "incompatible tuple in tuple set");
+                throw new IllegalArgumentException("incompatible tuple in tuple set");
         }
     }
 
