@@ -100,6 +100,16 @@ public class BufferPool {
     }
 
     /**
+     * 检查页面是否在缓冲池中
+     *
+     * @param pid
+     * @return
+     */
+    public boolean checkPage(PageId pid) {
+        return pid2page.containsKey(pid);
+    }
+
+    /**
      * 添加新页面到缓冲池中
      *
      * @param pid
@@ -171,27 +181,31 @@ public class BufferPool {
      * @throws IOException
      * @throws TransactionAbortedException
      */
-    public void insertTuple(TransactionId tid, int tableId, Tuple t)
-            throws DbException, IOException, TransactionAbortedException {
-        // some code goes here
-        // not necessary for lab1
+    public void insertTuple(TransactionId tid, int tableId, Tuple t) throws DbException, IOException, TransactionAbortedException {
+        // todo: 目前没有实现事务和权限，之后完成事务管理部分再来完善
+        // 先获取对应表的数据库文件
+        DbFile databaseFile = Database.getCatalog().getDatabaseFile(tableId);
+        // 调用数据库文件的插入元组方法
+        databaseFile.insertTuple(tid, t);
     }
 
     /**
-     * 从缓冲池中删除指定的 Tuples。
-     * 将在 Tuples 从中删除的页面和更新的任何其他页面上获取写锁。如果无法获取锁，则可能会阻塞。
+     * 从缓冲池中删除指定的 Tuple。
+     * 将在 Tuple 从中删除的页面和更新的任何其他页面上获取写锁。如果无法获取锁，则可能会阻塞。
      * 通过调用其 markDirty 位，将作弄脏的任何页面标记为脏页面，并将已弄脏的任何页面的版本添加到缓存中（替换这些页面的任何现有版本），以便将来的请求看到最新的页面。
      *
-     * @param tid 删除 Tuples 的事务ID
+     * @param tid 删除 Tuple 的事务ID
      * @param t   要删除的元组
      * @throws DbException
      * @throws IOException
      * @throws TransactionAbortedException
      */
-    public void deleteTuple(TransactionId tid, Tuple t)
-            throws DbException, IOException, TransactionAbortedException {
-        // some code goes here
-        // not necessary for lab1
+    public void deleteTuple(TransactionId tid, Tuple t) throws DbException, IOException, TransactionAbortedException {
+        // todo: 目前没有实现事务和权限，之后完成事务管理部分再来完善
+        // 先获取对应表的数据库文件
+        DbFile databaseFile = Database.getCatalog().getDatabaseFile(t.getRecordId().getPageId().getTableId());
+        // 调用数据库文件的删除元组方法
+        databaseFile.deleteTuple(tid, t);
     }
 
     /**

@@ -35,32 +35,30 @@ public interface DbFile {
     void writePage(Page p) throws IOException;
 
     /**
-     * 代表对应事务 transaction 将指定的 Tuples 插入到文件中。
+     * 代表对应事务 transaction 将指定的 Tuple 插入到文件中。
      * 此方法将在文件受影响的页面上获取锁，并且可能会阻止，直到可以获取锁。
      *
      * @param tid 执行操作的事务id
-     * @param t   要添加的元组。应该更新此 Tuples 以反映它现在存储在此文件中。
+     * @param t   要添加的元组。应该更新此 Tuple 以反映它现在存储在此文件中。
      * @return 已修改的页面集合对应的 List
-     * @throws DbException                 如果无法添加 Tuples，则抛出异常
+     * @throws DbException                 如果无法添加 Tuple，则抛出异常
      * @throws IOException                 如果无法读取 或 写入所需的文件，则抛出异常
      * @throws TransactionAbortedException 如果事务被中止，则抛出异常
      */
-    List<Page> insertTuple(TransactionId tid, Tuple t)
-            throws DbException, IOException, TransactionAbortedException;
+    List<Page> insertTuple(TransactionId tid, Tuple t) throws DbException, IOException, TransactionAbortedException;
 
     /**
      * 代表指定的事务 transaction 从文件中删除指定的元组。
      * 此方法将在文件受影响的页面上获取锁，并且可能会阻止，直到可以获取锁。
      *
      * @param tid 执行操作的事务id
-     * @param t   要删除的元组。应该更新此 Tuples 以反映它不再存储在任何页面上。
+     * @param t   要删除的元组。应该更新此 Tuple 以反映它不再存储在任何页面上。
      * @return 已修改的页面集合对应的 List
-     * @throws DbException                 如果 Tuples 无法删除 或 不是文件的成员，则抛出异常
+     * @throws DbException                 如果 Tuple 无法删除 或 不是文件的成员，则抛出异常
      * @throws IOException                 如果无法读取 或 写入所需的文件，则抛出异常
      * @throws TransactionAbortedException 如果事务被中止，则抛出异常
      */
-    List<Page> deleteTuple(TransactionId tid, Tuple t)
-            throws DbException, IOException, TransactionAbortedException;
+    List<Page> deleteTuple(TransactionId tid, Tuple t) throws DbException, IOException, TransactionAbortedException;
 
     /**
      * 返回此 DbFile 中存储的所有元组的迭代器。

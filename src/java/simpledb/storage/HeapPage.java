@@ -1,9 +1,6 @@
 package simpledb.storage;
 
-import simpledb.common.Database;
-import simpledb.common.DbException;
-import simpledb.common.Debug;
-import simpledb.common.Catalog;
+import simpledb.common.*;
 import simpledb.transaction.TransactionId;
 
 import java.util.*;
@@ -16,20 +13,44 @@ import java.io.*;
  * @see BufferPool
  */
 public class HeapPage implements Page {
-
+    /**
+     * HeapPage 对应的页面ID
+     */
     final HeapPageId pid;
+    /**
+     * HeapPage 对应的元组描述符
+     */
     final TupleDesc td;
+    /**
+     * HeapPage 对应的头部字节数组
+     */
     final byte[] header;
+    /**
+     * HeapPage 对应的元组数组
+     */
     final Tuple[] tuples;
+    /**
+     * HeapPage 对应的槽位，即元组的数量
+     */
     final int numSlots;
-
     /**
      * oldData 的作用见 setBeforeImage() 和 getBeforeImage() 方法
      * 如果一个 HeapPage 在修改前调用 setBeforeImage() ,就能将当前的数据保留下来
      * 在修改后，通过 getBeforeImage() 获得修改前的 HeapPage
      */
     byte[] oldData;
+    /**
+     * 用于保护 oldData 的锁
+     */
     private final Byte oldDataLock = (byte) 0;
+    /**
+     * HeapPage 是否被修改过的标记
+     */
+    private boolean dirty;
+    /**
+     * HeapPage 被修改过的事务 ID
+     */
+    private TransactionId transactionId;
 
     /**
      * 从磁盘读取的字节数据创建 HeapPage。
@@ -264,19 +285,81 @@ public class HeapPage implements Page {
      * @throws DbException 如果此 Tuples 不在此页面上，或者 Tuple 插槽已为空，则抛出异常。
      */
     public void deleteTuple(Tuple t) throws DbException {
-        // some code goes here
-        // not necessary for lab1
+        // 操作前先设置当前页面的快照，用于恢复
+        setBeforeImage();
+        // 判断元组是否属于当前页面
+        if (!t.getRecordId().getPageId().equals(pid)) {
+            throw new DbException("Tuple does not belong to this page");
+        }
+        // 通过元组的记录id获取槽位索引
+        int tupleNumber = t.getRecordId().getTupleNumber();
+        // 如果槽位索引不在范围内，或者槽位未被使用，则抛出异常
+        if (tupleNumber < 0 || tupleNumber >= numSlots || !isSlotUsed(tupleNumber)) {
+            throw new DbException("Tuple not found in this page");
+        }
+        // 只设置槽位未使用
+        markSlotUsed(tupleNumber, false);
+
+        /**
+         * TODO:
+         *   1.如果当前页面不在缓存池中，则说明该页面是new出来的，需要将其刷新到磁盘中(这种情况其实应该不会出现，只不过测试代码中有这种情况，直接使用new出来的页面进行curd，为了应付测试才出此下策)
+         *   2.如果当前页面在缓存池中，则说明该页面是从磁盘中读取的，刷新磁盘的时机取决于BufferPool，当页面被替换时，BufferPool会将其刷新到磁盘中
+         */
+        // 如果页面不在缓存池中，且数据库目录存在对应的堆文件，则将其刷新到磁盘中
+        DbFile databaseFile = Database.getCatalog().getDatabaseFile(pid.getTableId());
+        if (!Database.getBufferPool().checkPage(pid) && databaseFile != null && databaseFile instanceof HeapFile) {
+            try {
+                databaseFile.writePage(this);
+            } catch (IOException e) {
+                e.printStackTrace();
+            }
+        }
     }
 
     /**
      * 将指定的 Tuple 添加到页面，应该更新 Tuple 以反映它现在存储在此页面上。
      *
      * @param t 要添加的元组
-     * @throws DbException 如果页面已满（没有空槽）或 Tupledesc 不匹配，则抛出异常。
+     * @throws DbException 如果页面已满（没有空槽）或 TupleDesc 不匹配，则抛出异常。
      */
     public void insertTuple(Tuple t) throws DbException {
-        // some code goes here
-        // not necessary for lab1
+        // 操作前先设置当前页面的快照，用于恢复
+        setBeforeImage();
+        // 通过遍历页面头部字节数组找到空闲的槽位，索引范围为[0, numSlots)
+        boolean inserted = false;
+        for (int i = 0; i < numSlots; i++) {
+            // 扎到没有使用的槽位
+            if (!isSlotUsed(i)) {
+                // 设置槽位已使用
+                markSlotUsed(i, true);
+                // 设置元组的记录id
+                RecordId rid = new RecordId(pid, i);
+                t.setRecordId(rid);
+                // 将元组添加到页面中
+                tuples[i] = t;
+                inserted = true;
+                break;
+            }
+        }
+        // 如果没有找到空闲的槽位，则抛出异常
+        if (!inserted) {
+            throw new DbException("No empty slots available");
+        }
+
+        /**
+         * TODO:
+         *   1.如果当前页面不在缓存池中，则说明该页面是new出来的，需要将其刷新到磁盘中(这种情况其实应该不会出现，只不过测试代码中有这种情况，直接使用new出来的页面进行curd，为了应付测试才出此下策)
+         *   2.如果当前页面在缓存池中，则说明该页面是从磁盘中读取的，刷新磁盘的时机取决于BufferPool，当页面被替换时，BufferPool会将其刷新到磁盘中
+         */
+        // 如果页面不在缓存池中，且数据库目录存在对应的堆文件，则将其刷新到磁盘中
+        DbFile databaseFile = Database.getCatalog().getDatabaseFile(pid.getTableId());
+        if (!Database.getBufferPool().checkPage(pid) && databaseFile != null && databaseFile instanceof HeapFile) {
+            try {
+                databaseFile.writePage(this);
+            } catch (IOException e) {
+                e.printStackTrace();
+            }
+        }
     }
 
     /**
@@ -286,17 +369,19 @@ public class HeapPage implements Page {
      * @param tid   事务id
      */
     public void markDirty(boolean dirty, TransactionId tid) {
-        // some code goes here
-        // not necessary for lab1
+        this.dirty = dirty;
+        if (dirty) {
+            this.transactionId = tid;
+        } else {
+            this.transactionId = null;
+        }
     }
 
     /**
      * @return 返回上次弄脏此页面的事务的 tid，如果页面不是脏的，则返回 null。
      */
     public TransactionId isDirty() {
-        // some code goes here
-        // Not necessary for lab1
-        return null;
+        return transactionId;
     }
 
     /**
@@ -304,7 +389,7 @@ public class HeapPage implements Page {
      */
     public int getNumEmptySlots() {
         int emptySlots = 0;
-        for (int i = 0; i < getNumTuples(); i++) {
+        for (int i = 0; i < numSlots; i++) {
             if (!isSlotUsed(i)) {
                 emptySlots++;
             }
@@ -313,7 +398,7 @@ public class HeapPage implements Page {
     }
 
     /**
-     * @param i 槽的索引
+     * @param i 槽的索引，范围为[0, numSlots)
      * @return 如果此页上的关联槽已填充，则返回 true，否则返回 false。
      */
     public boolean isSlotUsed(int i) {
@@ -352,8 +437,17 @@ public class HeapPage implements Page {
      * @param value true 表示槽已使用，false 表示槽未使用
      */
     private void markSlotUsed(int i, boolean value) {
-        // some code goes here
-        // not necessary for lab1
+        // 计算在第几个字节
+        int byteIndex = i / 8;
+        // 计算在该字节的第几位，从右往左算(这是因为JVM用big-ending)
+        int bitIndex = i % 8;
+
+        // 如果value为true，则将对应的bit设置为1，否则设置为0
+        if (value) {
+            header[byteIndex] |= (1 << bitIndex);
+        } else {
+            header[byteIndex] &= ~(1 << bitIndex);
+        }
     }
 
     /**

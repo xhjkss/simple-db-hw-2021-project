@@ -28,11 +28,6 @@ public class HeapFile implements DbFile {
     private TupleDesc tupleDesc;
 
     /**
-     * HeapFile 中的页数
-     */
-    private int numPages;
-
-    /**
      * 构造函数，指定某个文件支持堆文件实现。
      *
      * @param f  存储此堆文件的磁盘上后备存储的文件。
@@ -41,7 +36,6 @@ public class HeapFile implements DbFile {
     public HeapFile(File f, TupleDesc td) {
         this.file = f;
         this.tupleDesc = td;
-        this.numPages = (int) (file.length() / BufferPool.getPageSize());
     }
 
     /**
@@ -97,33 +91,98 @@ public class HeapFile implements DbFile {
         return page;
     }
 
-    // see DbFile.java for javadocs
+    /**
+     * 将指定的页面推送到磁盘。
+     *
+     * @param page 要写入的页面。page.getId().pageno() 指定了该页面应被写入文件中的偏移位置。
+     * @throws IOException 如果写入失败，则抛出异常
+     */
     public void writePage(Page page) throws IOException {
-        // some code goes here
-        // not necessary for lab1
+        // 获取页面在文件中的偏移量
+        int pos = page.getId().getPageNumber() * BufferPool.getPageSize();
+        // 将页面数据写入文件
+        try (RandomAccessFile raf = new RandomAccessFile(getFile(), "rw")) {
+            raf.seek(pos);
+            raf.write(page.getPageData());
+        } catch (IOException e) {
+            throw new IOException("Failed to write page to file", e);
+        }
     }
 
     /**
      * @return 返回此 HeapFile 中的页数
      */
     public int numPages() {
-        return numPages;
+        // 因为该文件会被动态扩展，所以页数可能会发生变化，这里需要动态计算
+        return (int) (file.length() / BufferPool.getPageSize());
     }
 
-    // see DbFile.java for javadocs
-    public List<Page> insertTuple(TransactionId tid, Tuple t)
-            throws DbException, IOException, TransactionAbortedException {
-        // some code goes here
-        return null;
-        // not necessary for lab1
+    /**
+     * 代表对应事务 transaction 将指定的 Tuple 插入到文件中。
+     * 此方法将在文件受影响的页面上获取锁，并且可能会阻止，直到可以获取锁。
+     *
+     * @param tid 执行操作的事务id
+     * @param t   要添加的元组。应该更新此 Tuples 以反映它现在存储在此文件中。
+     * @return 已修改的页面集合对应的 List
+     * @throws DbException                 如果无法添加 Tuples，则抛出异常
+     * @throws IOException                 如果无法读取 或 写入所需的文件，则抛出异常
+     * @throws TransactionAbortedException 如果事务被中止，则抛出异常
+     */
+    public List<Page> insertTuple(TransactionId tid, Tuple t) throws DbException, IOException, TransactionAbortedException {
+        // TODO:需要从BufferPool中读取页面Page，使其加载到内存中
+        // 页号返回为[0,numPages)，从中找到一个空闲的页
+        int numPages = numPages();
+        for (int i = 0; i < numPages; i++) {
+            HeapPage page = (HeapPage) Database.getBufferPool().getPage(tid, new HeapPageId(getId(), i), Permissions.READ_WRITE);
+            // 如果当前页有空闲槽位，则调用页面插入Tuple的方法，否则继续查找空闲页面
+            if (page.getNumEmptySlots() > 0) {
+                // 通过HeapPage的insertTuple方法来插入元组
+                page.insertTuple(t);
+                // 将页面标记为脏页
+                page.markDirty(true, tid);
+                // 返回已修改的页面集合
+                return Collections.singletonList(page);
+            }
+        }
+        // 如果没有空闲页，则需要创建一个新的页，且需要扩展文件
+        // 先创建一个新的页
+        HeapPage newPage = new HeapPage(new HeapPageId(getId(), numPages), HeapPage.createEmptyPageData());
+        // 将新页写入文件
+        writePage(newPage);
+        // TODO:从BufferPool获取新页面，不能直接使用创建的新页面，因为操作这个新页面后，缓冲池BufferPool没有这个新页面的相关状态，我们的操作信息就不会被缓冲池所记录
+        newPage = (HeapPage) Database.getBufferPool().getPage(tid, newPage.getId(), Permissions.READ_WRITE);
+        // 插入元组
+        newPage.insertTuple(t);
+        // 将页面标记为脏页
+        newPage.markDirty(true, tid);
+        return Collections.singletonList(newPage);
     }
 
-    // see DbFile.java for javadocs
-    public ArrayList<Page> deleteTuple(TransactionId tid, Tuple t) throws DbException,
-            TransactionAbortedException {
-        // some code goes here
-        return null;
-        // not necessary for lab1
+    /**
+     * 代表指定的事务 transaction 从文件中删除指定的元组。
+     * 此方法将在文件受影响的页面上获取锁，并且可能会阻止，直到可以获取锁。
+     *
+     * @param tid 执行操作的事务id
+     * @param t   要删除的元组。应该更新此 Tuple 以反映它不再存储在任何页面上。
+     * @return 已修改的页面集合对应的 List
+     * @throws DbException                 如果 Tuple 无法删除 或 不是文件的成员，则抛出异常
+     * @throws IOException                 如果无法读取 或 写入所需的文件，则抛出异常
+     * @throws TransactionAbortedException 如果事务被中止，则抛出异常
+     */
+    public List<Page> deleteTuple(TransactionId tid, Tuple t) throws DbException, TransactionAbortedException {
+        // 获取元组所在的页面
+        Page page = Database.getBufferPool().getPage(tid, t.getRecordId().getPageId(), Permissions.READ_WRITE);
+        // 检查页面是否存在
+        if (page == null) {
+            throw new DbException("Tuple not found in the file");
+        }
+        // 从页面中删除元组
+        HeapPage heapPage = (HeapPage) page;
+        heapPage.deleteTuple(t);
+        // 将页面标记为脏页
+        heapPage.markDirty(true, tid);
+        // 返回已修改的页面集合
+        return Collections.singletonList(heapPage);
     }
 
     /**
@@ -156,7 +215,7 @@ public class HeapFile implements DbFile {
         }
 
         public Iterator<Tuple> getTuplesInPage(HeapPageId pid) throws TransactionAbortedException, DbException {
-            // 不能直接使用HeapFile的readPage方法，而是通过BufferPool来获得page，理由见readPage()方法的Javadoc
+            // TODO:不能直接使用HeapFile的readPage方法，而是通过BufferPool来获得page，理由见readPage()方法的Javadoc
             HeapPage page = (HeapPage) Database.getBufferPool().getPage(tid, pid, Permissions.READ_ONLY);
             return page.iterator();
         }
@@ -193,13 +252,20 @@ public class HeapFile implements DbFile {
             if (tuplesIteratorInCurrentPage.hasNext()) {
                 return tuplesIteratorInCurrentPage.next();
             }
-            // 判断是否还有下一页，范围是[0,numPages)
-            if (pagePos < numPages() - 1) {
+            // 判断是否还有下一页，范围是[0,numPages)，因为当前文件可能有很多页，且可能中间存在空页，我们需要跳过空页
+            int numPages = numPages();
+            while (pagePos < numPages - 1) {
+                // 如果遍历完当前页，测试是否还有页未遍历
                 pagePos++;
                 HeapPageId pid = new HeapPageId(getId(), pagePos);
                 tuplesIteratorInCurrentPage = getTuplesInPage(pid);
-                // TODO:这时不能直接return ture，有可能返回的新的迭代器是不含有tuple的
-                return tuplesIteratorInCurrentPage.next();
+                // 如果当前页没有tuple，跳过该空页，继续遍历下一页
+                if (!tuplesIteratorInCurrentPage.hasNext()) {
+                    continue;
+                } else {
+                    // 如果当前页有tuple，直接返回
+                    return tuplesIteratorInCurrentPage.next();
+                }
             }
             // 如果没有更多的页了，返回null
             return null;

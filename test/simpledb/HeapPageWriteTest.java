@@ -12,6 +12,7 @@ import simpledb.TestUtil.SkeletonFile;
 import simpledb.common.Database;
 import simpledb.common.DbException;
 import simpledb.common.Utility;
+import simpledb.storage.HeapFile;
 import simpledb.storage.HeapPage;
 import simpledb.storage.HeapPageId;
 import simpledb.storage.Tuple;
@@ -26,17 +27,19 @@ public class HeapPageWriteTest extends SimpleDbTestBase {
     private HeapPageId pid;
 
     /**
-     * Set up initial resources for each unit test.
+     * 为每个单元测试设置初始资源。
      */
-    @Before public void addTable() {
+    @Before
+    public void addTable() {
         this.pid = new HeapPageId(-1, -1);
         Database.getCatalog().addTable(new SkeletonFile(-1, Utility.getTupleDesc(2)), SystemTestUtil.getUUID());
     }
-    
+
     /**
-     * Unit test for HeapPage.isDirty()
+     * {@link HeapPage#isDirty()} 的单元测试
      */
-    @Test public void testDirty() throws Exception {
+    @Test
+    public void testDirty() throws Exception {
         TransactionId tid = new TransactionId();
         HeapPage page = new HeapPage(pid, HeapPageReadTest.EXAMPLE_DATA);
         page.markDirty(true, tid);
@@ -50,30 +53,28 @@ public class HeapPageWriteTest extends SimpleDbTestBase {
     }
 
     /**
-     * Unit test for HeapPage.addTuple()
+     * {@link HeapPage#insertTuple(Tuple t)} 的单元测试
      */
-    @Test public void addTuple() throws Exception {
+    @Test
+    public void addTuple() throws Exception {
         HeapPage page = new HeapPage(pid, HeapPageReadTest.EXAMPLE_DATA);
         int free = page.getNumEmptySlots();
 
-        // NOTE(ghuo): this nested loop existence check is slow, but it
-        // shouldn't make a difference for n = 504 slots.
-
+        // 注意：这个嵌套循环的存在性检查效率较低，但对于504个槽位的情况影响不大
         for (int i = 0; i < free; ++i) {
             Tuple addition = Utility.getHeapTuple(i, 2);
             page.insertTuple(addition);
-            assertEquals(free-i-1, page.getNumEmptySlots());
+            assertEquals(free - i - 1, page.getNumEmptySlots());
 
-            // loop through the iterator to ensure that the tuple actually exists
-            // on the page
-            Iterator<Tuple >it = page.iterator();
+            // 遍历迭代器以确认该元组确实存在于当前页面上
+            Iterator<Tuple> it = page.iterator();
             boolean found = false;
             while (it.hasNext()) {
                 Tuple tup = it.next();
                 if (TestUtil.compareTuples(addition, tup)) {
                     found = true;
 
-                    // verify that the RecordId is sane
+                    // 验证RecordId的有效性
                     assertEquals(page.getId(), tup.getRecordId().getPageId());
                     break;
                 }
@@ -81,7 +82,7 @@ public class HeapPageWriteTest extends SimpleDbTestBase {
             assertTrue(found);
         }
 
-        // now, the page should be full.
+        // 现在该数据页应已写满
         try {
             page.insertTuple(Utility.getHeapTuple(0, 2));
             throw new Exception("page should be full; expected DbException");
@@ -91,18 +92,19 @@ public class HeapPageWriteTest extends SimpleDbTestBase {
     }
 
     /**
-     * Unit test for HeapPage.deleteTuple() with false tuples
+     * {@link HeapPage#deleteTuple(Tuple t)} 的单元测试
      */
-    @Test(expected=DbException.class)
-        public void deleteNonexistentTuple() throws Exception {
+    @Test(expected = DbException.class)
+    public void deleteNonexistentTuple() throws Exception {
         HeapPage page = new HeapPage(pid, HeapPageReadTest.EXAMPLE_DATA);
         page.deleteTuple(Utility.getHeapTuple(2, 2));
     }
 
     /**
-     * Unit test for HeapPage.deleteTuple()
+     * {@link HeapPage#deleteTuple(Tuple t)} 的单元测试
      */
-    @Test public void deleteTuple() throws Exception {
+    @Test
+    public void deleteTuple() throws Exception {
         HeapPage page = new HeapPage(pid, HeapPageReadTest.EXAMPLE_DATA);
         int free = page.getNumEmptySlots();
 
