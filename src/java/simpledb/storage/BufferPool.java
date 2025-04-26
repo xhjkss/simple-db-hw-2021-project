@@ -3,14 +3,13 @@ package simpledb.storage;
 import simpledb.common.Database;
 import simpledb.common.Permissions;
 import simpledb.common.DbException;
-import simpledb.common.DeadlockException;
 import simpledb.transaction.TransactionAbortedException;
 import simpledb.transaction.TransactionId;
 
+
 import java.io.*;
 
-import java.util.HashMap;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.*;
 
 /**
  * BufferPool 管理从磁盘向内存中读取和写入页面的操作。
@@ -49,6 +48,11 @@ public class BufferPool {
     private HashMap<PageId, Page> pid2page;
 
     /**
+     * 页面替换策略
+     */
+    private PageReplacementStrategy pageReplacementStrategy;
+
+    /**
      * 创建一个 BufferPool，最多可缓存 numPages 页。
      *
      * @param numPages 此缓冲池中的最大页数。
@@ -56,6 +60,7 @@ public class BufferPool {
     public BufferPool(int numPages) {
         this.numPages = numPages;
         this.pid2page = new HashMap<>(numPages);
+        this.pageReplacementStrategy = new LFUStrategy();
     }
 
     public static int getPageSize() {
@@ -89,12 +94,14 @@ public class BufferPool {
         // todo: 目前没有使用事务和权限，之后完成事务管理部分再来完善
         // 直接命中
         if (pid2page.containsKey(pid)) {
+            // 使用页面替换策略标记页面
+            pageReplacementStrategy.markPage(pid);
             return pid2page.get(pid);
         } else {
-            //未命中，访问磁盘加载页面并缓存
+            // 未命中，访问磁盘加载页面并缓存
             DbFile dbFile = Database.getCatalog().getDatabaseFile(pid.getTableId());
-            Page newPage =  dbFile.readPage(pid);
-            addNewPage(pid, newPage);
+            Page newPage = dbFile.readPage(pid);
+            pageReplacementStrategy.addNewPage(pid, newPage);
             return newPage;
         }
     }
@@ -107,20 +114,6 @@ public class BufferPool {
      */
     public boolean checkPage(PageId pid) {
         return pid2page.containsKey(pid);
-    }
-
-    /**
-     * 添加新页面到缓冲池中
-     *
-     * @param pid
-     * @param newPage
-     */
-    private void addNewPage(PageId pid, Page newPage) {
-        pid2page.put(pid, newPage);
-        // 如果超出了最大的缓存页数量
-        if (pid2page.size() > numPages) {
-            // todo: 目前没有实现页面替换策略，之后完善
-        }
     }
 
     /**
@@ -215,9 +208,11 @@ public class BufferPool {
      * @throws IOException
      */
     public synchronized void flushAllPages() throws IOException {
-        // some code goes here
-        // not necessary for lab1
-
+        // 遍历所有页面
+        for (PageId pid : pid2page.keySet()) {
+            // 刷新页面
+            flushPage(pid);
+        }
     }
 
     /**
@@ -233,14 +228,24 @@ public class BufferPool {
     }
 
     /**
-     * 将特定页面刷新到磁盘
+     * 将特定页面刷新到磁盘，TODO:不会从缓存池中删除该页面，从缓存池删除页面的方法只能调用evictPage()
      *
      * @param pid 指示要刷新页面的ID
      * @throws IOException
      */
     private synchronized void flushPage(PageId pid) throws IOException {
-        // some code goes here
-        // not necessary for lab1
+        try {
+            Page page = getPage(null, pid, null);
+            if (page.isDirty() != null) {
+                DbFile dbFile = Database.getCatalog().getDatabaseFile(pid.getTableId());
+                dbFile.writePage(page);
+                page.markDirty(false, null);
+            }
+        } catch (TransactionAbortedException e) {
+            throw new RuntimeException(e);
+        } catch (DbException e) {
+            throw new RuntimeException(e);
+        }
     }
 
     /**
@@ -260,8 +265,650 @@ public class BufferPool {
      * @throws DbException
      */
     private synchronized void evictPage() throws DbException {
-        // some code goes here
-        // not necessary for lab1
+        pageReplacementStrategy.evictPage();
     }
 
+    /**
+     * 页面替换策略，采用模板方法模式，只需调用addNewPage()，evictPage()方法即可
+     */
+    private abstract class PageReplacementStrategy {
+        /**
+         * 选择要替换的页面
+         *
+         * @return 被替换的页面
+         */
+        public abstract PageId selectPage();
+
+        /**
+         * 添加页面到缓冲池，控制页面的数量
+         *
+         * @param pageId
+         * @param page
+         */
+        private void addNewPage(PageId pageId, Page page) {
+            // 先逐出页面，后添加页面
+            // 因为不同策略有限定长度的缓存容器(缓存其他信息)，需要先逐出页面，为缓存容器腾出空间，再添加页面
+            if (pid2page.size() >= numPages) {
+                // 选择要替换的页面
+                PageId oldPage = selectPage();
+                // 替换页面
+                try {
+                    flushPage(oldPage);
+                    pid2page.remove(oldPage);
+                } catch (IOException e) {
+                    throw new RuntimeException(e);
+                }
+            }
+            doAddNewPage(pageId, page);
+        }
+
+        /**
+         * 添加页面到缓冲池的实际发生动作，此为抽象方法，
+         *
+         * @param pageId
+         * @param page
+         */
+        public abstract void doAddNewPage(PageId pageId, Page page);
+
+        /**
+         * 逐出页面
+         */
+        private void evictPage() {
+            // 选择要逐出的页面
+            PageId oldPage = selectPage();
+            // 逐出页面
+            try {
+                flushPage(oldPage);
+                pid2page.remove(oldPage);
+            } catch (IOException e) {
+                throw new RuntimeException(e);
+            }
+        }
+
+        /**
+         * 标记页面，此为扩展接口
+         *
+         * @param pageId
+         */
+        protected void markPage(PageId pageId) {
+        }
+    }
+
+    /**
+     * 先进先出置换算法，First In First Out
+     */
+    private class FIFOStrategy extends PageReplacementStrategy {
+        /**
+         * FIFO队列
+         */
+        Queue<PageId> pageQueue;
+
+        private FIFOStrategy() {
+            pageQueue = new ArrayDeque<>(numPages);
+        }
+
+        @Override
+        public PageId selectPage() {
+            if (pageQueue.isEmpty()) {
+                return null;
+            }
+            // 选择队列中的第一个页面，并将其从队列中删除
+            return pageQueue.poll();
+        }
+
+        @Override
+        public void doAddNewPage(PageId pageId, Page page) {
+            // 添加页面到缓冲池
+            pid2page.put(pageId, page);
+            // 将页面添加到队列中
+            pageQueue.offer(pageId);
+        }
+    }
+
+    /**
+     * 最近最少使用置换算法，Least Recently Used
+     */
+    private class LRUStrategy extends PageReplacementStrategy {
+        /**
+         * 辅助对象
+         */
+        private LRUCache<PageId, Page> lruCache;
+
+        private LRUStrategy() {
+            lruCache = new LRUCache<>(numPages);
+        }
+
+        @Override
+        public PageId selectPage() {
+            if (lruCache.size == 0) {
+                return null;
+            }
+            // 选择双向链表中的最后一个页面，并将其从策略缓存中删除
+            LRUCache<PageId, Page>.DLinkedNode tailNode = lruCache.removeTail();
+            // 删除LRUCache中定位结点索引的Map对应的结点信息
+            lruCache.cache.remove(tailNode.key);
+            // 更新LRUCache的大小
+            lruCache.size--;
+            return tailNode.key;
+        }
+
+        @Override
+        public void doAddNewPage(PageId pageId, Page page) {
+            // 添加页面到缓冲池
+            pid2page.put(pageId, page);
+            // 将页面添加到缓存中
+            lruCache.put(pageId, page);
+        }
+
+        @Override
+        protected void markPage(PageId pageId) {
+            // TODO:因为LRUCache的get方法会自动将对应结点移动到头部，所以这里不需要再调用moveToHead方法，不需要其他操作
+            Page page = lruCache.get(pageId);
+        }
+
+        // 该类参考力扣题目146.LRU缓存:https://leetcode.cn/problems/lru-cache?envType=problem-list-v2&envId=xvylblx6
+        private class LRUCache<K, V> {
+            /**
+             * 双链表结点
+             */
+            private class DLinkedNode {
+                // 结点的key和value
+                K key;
+                V value;
+                // 前后指针
+                DLinkedNode prev;
+                DLinkedNode next;
+
+                public DLinkedNode() {
+                }
+
+                public DLinkedNode(K _key, V _value) {
+                    key = _key;
+                    value = _value;
+                }
+            }
+
+            // 哈希表，方便定位对应结点进行操作
+            private Map<K, DLinkedNode> cache = new HashMap<K, DLinkedNode>();
+            // 双向链表中存储结点的个数
+            private int size;
+            // 缓存的最大容量
+            private int capacity;
+            // 双向链表的头部和尾部，伪头部和伪尾部，方便边界操作
+            private DLinkedNode head, tail;
+
+            public LRUCache(int capacity) {
+                this.size = 0;
+                this.capacity = capacity;
+                // 使用伪头部和伪尾部节点
+                head = new DLinkedNode();
+                tail = new DLinkedNode();
+                head.next = tail;
+                tail.prev = head;
+            }
+
+            // TODO:get方法会自动将对应结点移动到头部
+            public V get(K key) {
+                DLinkedNode node = cache.get(key);
+                if (node == null) {
+                    return null;
+                }
+                // 如果 key 存在，先通过哈希表定位，再移到头部
+                moveToHead(node);
+                return node.value;
+            }
+
+            // TODO:put方法会自动将对应结点移动到头部
+            public void put(K key, V value) {
+                DLinkedNode node = cache.get(key);
+                if (node == null) {
+                    // 如果 key 不存在，创建一个新的节点
+                    DLinkedNode newNode = new DLinkedNode(key, value);
+                    // 添加进哈希表
+                    cache.put(key, newNode);
+                    // 添加至双向链表的头部
+                    addToHead(newNode);
+                    ++size;
+                    if (size > capacity) {
+                        // 如果超出容量，删除双向链表的尾部节点
+                        DLinkedNode tail = removeTail();
+                        // 删除哈希表中对应的项
+                        cache.remove(tail.key);
+                        --size;
+                    }
+                } else {
+                    // 如果 key 存在，先通过哈希表定位，再修改 value，并移到头部
+                    node.value = value;
+                    moveToHead(node);
+                }
+            }
+
+            private void addToHead(DLinkedNode node) {
+                node.prev = head;
+                node.next = head.next;
+                head.next.prev = node;
+                head.next = node;
+            }
+
+            private void removeNode(DLinkedNode node) {
+                node.prev.next = node.next;
+                node.next.prev = node.prev;
+            }
+
+            private void moveToHead(DLinkedNode node) {
+                removeNode(node);
+                addToHead(node);
+            }
+
+            private DLinkedNode removeTail() {
+                DLinkedNode res = tail.prev;
+                removeNode(res);
+                return res;
+            }
+        }
+    }
+
+    /**
+     * LRU-K算法是一种缓存替换策略，它是LRU（最近最少使用）算法的扩展。
+     * LRU-K算法通过记录每个页面的最近K次访问时间，来决定哪个页面应该被替换。
+     * 其核心思想是：如果一个页面在最近K次访问中距离当前时间最远，那么它更有可能在未来不被访问，从而被优先替换。
+     */
+    private class LRUKStrategy extends PageReplacementStrategy {
+        /**
+         * LRU-K算法的历史记录，记录页面信息，即页面的访问历史，这是一个辅助类
+         */
+        private class HistoryRecord {
+            /**
+             * 页面
+             */
+            private Page page;
+            /**
+             * 页面访问次数
+             */
+            private Integer count;
+
+            private HistoryRecord(Page page) {
+                this.page = page;
+                this.count = 0;
+            }
+        }
+
+        /**
+         * LRU-K算法的默认K值
+         */
+        private final Integer DEFAULT_K = 7;
+        /**
+         * LRU-K算法的K值
+         */
+        private Integer k = DEFAULT_K;
+        /**
+         * LRU-K算法的缓存，当前页面访问次数超过K次时放入kCache
+         */
+        private LRUCache<PageId, Page> kCache;
+        /**
+         * LRU-K算法的缓存，当前页面访问次数为超过K次时放入KCache
+         */
+        private LRUCache<PageId, HistoryRecord> historyCache;
+
+        private LRUKStrategy() {
+            kCache = new LRUCache<>(numPages);
+            historyCache = new LRUCache<>(numPages);
+        }
+
+        @Override
+        public PageId selectPage() {
+            // 如果kCache和historyCache都为空，则返回null
+            if(kCache.size + historyCache.size == 0) {
+                return null;
+            }
+            // 优先从historyCache中选择页面
+            if(historyCache.size > 0) {
+                // 选择historyCache中的最后一个页面，并将其从策略缓存中删除
+                // 删除LRUCache中双链表最后一个结点
+                LRUCache<PageId, HistoryRecord>.DLinkedNode tailNode = historyCache.removeTail();
+                // 删除LRUCache中定位结点索引的Map对应的结点信息
+                historyCache.cache.remove(tailNode.key);
+                // 更新historyCache的大小
+                historyCache.size--;
+                return tailNode.key;
+            }
+            // 如果historyCache为空，则从kCache中选择页面
+            if(kCache.size > 0) {
+                // 选择kCache中的最后一个页面，并将其从策略缓存中删除
+                // 删除LRUCache中双链表最后一个结点
+                LRUCache<PageId, Page>.DLinkedNode tailNode = kCache.removeTail();
+                // 删除LRUCache中定位结点索引的Map对应的结点信息
+                kCache.cache.remove(tailNode.key);
+                // 更新kCache的大小
+                kCache.size--;
+                return tailNode.key;
+            }
+            return null;
+        }
+
+        @Override
+        public void doAddNewPage(PageId pageId, Page page) {
+            // 添加页面到缓冲池
+            pid2page.put(pageId, page);
+            // 首先将页面添加到历史记录缓存中
+            historyCache.put(pageId, new HistoryRecord(page));
+        }
+
+        @Override
+        protected void markPage(PageId pageId) {
+            // TODO:因为LRUCache的get方法会自动将对应结点移动到头部，所以这里不需要再调用moveToHead方法，不需要其他操作
+            // 首先从kCache缓存中获取页面，如果不存在，则从historyCache缓存中获取页面
+            Page page = kCache.get(pageId);
+            if(page == null) {
+                // 如果kCache中不存在，则从historyCache中获取页面
+                HistoryRecord historyRecord = historyCache.get(pageId);
+                if(historyRecord != null) {
+                    // 更新页面访问次数
+                    historyRecord.count++;
+                    // 如果页面访问次数超过K值，则将其从历史记录缓存中删除，并添加到kCache中
+                    if(historyRecord.count >= k) {
+                        // 删除LRUCache中双链表对应结点
+                        historyCache.removeNode(historyCache.cache.get(pageId));
+                        // 删除LRUCache中定位结点索引的Map对应的结点信息
+                        historyCache.cache.remove(pageId);
+                        // 更新historyCache的大小
+                        historyCache.size--;
+                        // 将页面添加到kCache中
+                        kCache.put(pageId, historyRecord.page);
+                    }
+                }
+            }else {
+                // TODO:如果kCache中存在，则不需要做任何操作，因为LRUCache的get方法会自动将对应结点移动到头部
+            }
+        }
+
+        // 该类参考力扣题目146.LRU缓存:https://leetcode.cn/problems/lru-cache?envType=problem-list-v2&envId=xvylblx6
+        private class LRUCache<K, V> {
+            /**
+             * 双链表结点
+             */
+            private class DLinkedNode {
+                // 结点的key和value
+                K key;
+                V value;
+                // 前后指针
+                DLinkedNode prev;
+                DLinkedNode next;
+
+                public DLinkedNode() {
+                }
+
+                public DLinkedNode(K _key, V _value) {
+                    key = _key;
+                    value = _value;
+                }
+            }
+
+            // 哈希表，方便定位对应结点进行操作
+            private Map<K, DLinkedNode> cache = new HashMap<K, DLinkedNode>();
+            // 双向链表中存储结点的个数
+            private int size;
+            // 缓存的最大容量
+            private int capacity;
+            // 双向链表的头部和尾部，伪头部和伪尾部，方便边界操作
+            private DLinkedNode head, tail;
+
+            public LRUCache(int capacity) {
+                this.size = 0;
+                this.capacity = capacity;
+                // 使用伪头部和伪尾部节点
+                head = new DLinkedNode();
+                tail = new DLinkedNode();
+                head.next = tail;
+                tail.prev = head;
+            }
+
+            // TODO:get方法会自动将对应结点移动到头部
+            public V get(K key) {
+                DLinkedNode node = cache.get(key);
+                if (node == null) {
+                    return null;
+                }
+                // 如果 key 存在，先通过哈希表定位，再移到头部
+                moveToHead(node);
+                return node.value;
+            }
+
+            // TODO:put方法会自动将对应结点移动到头部
+            public void put(K key, V value) {
+                DLinkedNode node = cache.get(key);
+                if (node == null) {
+                    // 如果 key 不存在，创建一个新的节点
+                    DLinkedNode newNode = new DLinkedNode(key, value);
+                    // 添加进哈希表
+                    cache.put(key, newNode);
+                    // 添加至双向链表的头部
+                    addToHead(newNode);
+                    ++size;
+                    if (size > capacity) {
+                        // 如果超出容量，删除双向链表的尾部节点
+                        DLinkedNode tail = removeTail();
+                        // 删除哈希表中对应的项
+                        cache.remove(tail.key);
+                        --size;
+                    }
+                } else {
+                    // 如果 key 存在，先通过哈希表定位，再修改 value，并移到头部
+                    node.value = value;
+                    moveToHead(node);
+                }
+            }
+
+            private void addToHead(DLinkedNode node) {
+                node.prev = head;
+                node.next = head.next;
+                head.next.prev = node;
+                head.next = node;
+            }
+
+            private void removeNode(DLinkedNode node) {
+                node.prev.next = node.next;
+                node.next.prev = node.prev;
+            }
+
+            private void moveToHead(DLinkedNode node) {
+                removeNode(node);
+                addToHead(node);
+            }
+
+            private DLinkedNode removeTail() {
+                DLinkedNode res = tail.prev;
+                removeNode(res);
+                return res;
+            }
+        }
+    }
+
+    /**
+     * 是最不经常使用置换算法，Least Recently Used
+     */
+    private class LFUStrategy extends PageReplacementStrategy {
+        /**
+         * 辅助对象
+         */
+        private LFUCache<PageId, Page> cache;
+
+        private LFUStrategy() {
+            cache = new LFUCache<>(numPages);
+        }
+
+        @Override
+        public PageId selectPage() {
+            if (cache.keyTable.size() == 0) {
+                return null;
+            }
+            // 选择访问频次最少的页面，并将其从策略缓存中删除
+            LFUCache<PageId, Page>.Node tailNode = cache.freqTable.get(cache.minfreq).getTail();
+            cache.keyTable.remove(tailNode.key);
+            cache.freqTable.get(cache.minfreq).remove(tailNode);
+            return tailNode.key;
+        }
+
+        @Override
+        public void doAddNewPage(PageId pageId, Page page) {
+            // 添加页面到缓冲池
+            pid2page.put(pageId, page);
+            // 将页面添加到缓存中
+            cache.put(pageId, page);
+        }
+
+        @Override
+        protected void markPage(PageId pageId) {
+            // TODO:因为LRUCache的get方法会自动将对应结点移动到头部，所以这里不需要再调用moveToHead方法，不需要其他操作
+            Page page = cache.get(pageId);
+        }
+
+        // 该类参考力扣题目460.LFU缓存:https://leetcode.cn/problems/lfu-cache
+        private class LFUCache<K, V> {
+            /**
+             * 缓存中的最小频率
+             */
+            Integer minfreq;
+            /**
+             * 缓存的最大容量
+             */
+            Integer capacity;
+            /**
+             * 缓存<键,对应结点>，方便通过指定键快速定位到对应结点，结点是存储再双链表中的
+             */
+            Map<K, Node> keyTable;
+            /**
+             * 每个频次都有一个双链表，当结点的频次增加时，结点会被移动到对应频次的双链表中
+             */
+            Map<Integer, DoublyLinkedList> freqTable;
+
+            public LFUCache(Integer capacity) {
+                this.minfreq = 0;
+                this.capacity = capacity;
+                keyTable = new HashMap<K, Node>();
+                freqTable = new HashMap<Integer, DoublyLinkedList>();
+            }
+
+            // TODO:因为LRUCache的get方法会自动将对应结点的访问频次增加
+            public V get(K key) {
+                if (capacity == 0) {
+                    return null;
+                }
+                if (!keyTable.containsKey(key)) {
+                    return null;
+                }
+                Node node = keyTable.get(key);
+                V val = node.val;
+                Integer freq = node.freq;
+                freqTable.get(freq).remove(node);
+                // 如果当前链表为空，我们需要在哈希表中删除，且更新minFreq
+                if (freqTable.get(freq).size == 0) {
+                    freqTable.remove(freq);
+                    if (minfreq == freq) {
+                        minfreq += 1;
+                    }
+                }
+                // 插入到 freq + 1 中
+                DoublyLinkedList list = freqTable.getOrDefault(freq + 1, new DoublyLinkedList());
+                list.addFirst(new Node(key, val, freq + 1));
+                freqTable.put(freq + 1, list);
+                keyTable.put(key, freqTable.get(freq + 1).getHead());
+                return val;
+            }
+
+            public void put(K key, V value) {
+                if (capacity == 0) {
+                    return;
+                }
+                if (!keyTable.containsKey(key)) {
+                    // 缓存已满，需要进行删除操作
+                    if (keyTable.size() == capacity) {
+                        // 通过 minFreq 拿到 freqTable[minFreq] 链表的末尾节点
+                        Node node = freqTable.get(minfreq).getTail();
+                        keyTable.remove(node.key);
+                        freqTable.get(minfreq).remove(node);
+                        if (freqTable.get(minfreq).size == 0) {
+                            freqTable.remove(minfreq);
+                        }
+                    }
+                    DoublyLinkedList list = freqTable.getOrDefault(1, new DoublyLinkedList());
+                    list.addFirst(new Node(key, value, 1));
+                    freqTable.put(1, list);
+                    keyTable.put(key, freqTable.get(1).getHead());
+                    minfreq = 1;
+                } else {
+                    // 与 get 操作基本一致，除了需要更新缓存的值
+                    Node node = keyTable.get(key);
+                    int freq = node.freq;
+                    freqTable.get(freq).remove(node);
+                    if (freqTable.get(freq).size == 0) {
+                        freqTable.remove(freq);
+                        if (minfreq == freq) {
+                            minfreq += 1;
+                        }
+                    }
+                    DoublyLinkedList list = freqTable.getOrDefault(freq + 1, new DoublyLinkedList());
+                    list.addFirst(new Node(key, value, freq + 1));
+                    freqTable.put(freq + 1, list);
+                    keyTable.put(key, freqTable.get(freq + 1).getHead());
+                }
+            }
+
+            private class Node {
+                K key;
+                V val;
+                Integer freq;
+                Node prev, next;
+
+                Node() {
+                    this(null, null, -1);
+                }
+
+                Node(K key, V val, Integer freq) {
+                    this.key = key;
+                    this.val = val;
+                    this.freq = freq;
+                }
+            }
+
+            private class DoublyLinkedList {
+                Node dummyHead, dummyTail;
+                int size;
+
+                DoublyLinkedList() {
+                    dummyHead = new Node();
+                    dummyTail = new Node();
+                    dummyHead.next = dummyTail;
+                    dummyTail.prev = dummyHead;
+                    size = 0;
+                }
+
+                public void addFirst(Node node) {
+                    Node prevHead = dummyHead.next;
+                    node.prev = dummyHead;
+                    dummyHead.next = node;
+                    node.next = prevHead;
+                    prevHead.prev = node;
+                    size++;
+                }
+
+                public void remove(Node node) {
+                    Node prev = node.prev, next = node.next;
+                    prev.next = next;
+                    next.prev = prev;
+                    size--;
+                }
+
+                public Node getHead() {
+                    return dummyHead.next;
+                }
+
+                public Node getTail() {
+                    return dummyTail.prev;
+                }
+            }
+        }
+
+
+    }
 }
