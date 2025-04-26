@@ -60,7 +60,7 @@ public class BufferPool {
     public BufferPool(int numPages) {
         this.numPages = numPages;
         this.pid2page = new HashMap<>(numPages);
-        this.pageReplacementStrategy = new LFUStrategy();
+        this.pageReplacementStrategy = new LRUKStrategy();
     }
 
     public static int getPageSize() {
@@ -384,12 +384,7 @@ public class BufferPool {
                 return null;
             }
             // 选择双向链表中的最后一个页面，并将其从策略缓存中删除
-            LRUCache<PageId, Page>.DLinkedNode tailNode = lruCache.removeTail();
-            // 删除LRUCache中定位结点索引的Map对应的结点信息
-            lruCache.cache.remove(tailNode.key);
-            // 更新LRUCache的大小
-            lruCache.size--;
-            return tailNode.key;
+            return lruCache.removeLastAndGetKey();
         }
 
         @Override
@@ -483,6 +478,62 @@ public class BufferPool {
                 }
             }
 
+            // 删除最后一个结点方法
+            public K removeLastAndGetKey() {
+                if (size == 0) {
+                    return null;
+                }
+                // 删除双向链表的尾部节点
+                DLinkedNode node = tail.prev;
+                if (node != null && node != head) {
+                    // 如果 key 存在，从双链表和哈希表中删除对应的结点
+                    // 删除双向链表中的结点
+                    removeNode(node);
+                    // 删除哈希表中的结点
+                    cache.remove(node.key);
+                    // 更新缓存的大小
+                    size--;
+                    return node.key;
+                }
+                return null;
+            }
+
+            // 删除最后一个结点方法
+            public V removeLastAndGetValue() {
+                if (size == 0) {
+                    return null;
+                }
+                // 删除双向链表的尾部节点
+                DLinkedNode node = tail.prev;
+                if (node != null && node != head) {
+                    // 如果 key 存在，从双链表和哈希表中删除对应的结点
+                    // 删除双向链表中的结点
+                    removeNode(node);
+                    // 删除哈希表中的结点
+                    cache.remove(node.key);
+                    // 更新缓存的大小
+                    size--;
+                    return node.value;
+                }
+                return null;
+            }
+
+            // 删除方法
+            public V remove(K key) {
+                DLinkedNode node = cache.get(key);
+                if (node != null) {
+                    // 如果 key 存在，从双链表和哈希表中删除对应的结点
+                    // 删除双向链表中的结点
+                    removeNode(node);
+                    // 删除哈希表中的结点
+                    cache.remove(key);
+                    // 更新缓存的大小
+                    size--;
+                    return node.value;
+                }
+                return null;
+            }
+
             private void addToHead(DLinkedNode node) {
                 node.prev = head;
                 node.next = head.next;
@@ -558,30 +609,17 @@ public class BufferPool {
         @Override
         public PageId selectPage() {
             // 如果kCache和historyCache都为空，则返回null
-            if(kCache.size + historyCache.size == 0) {
+            if (kCache.size + historyCache.size == 0) {
                 return null;
             }
             // 优先从historyCache中选择页面
-            if(historyCache.size > 0) {
+            if (historyCache.size > 0) {
                 // 选择historyCache中的最后一个页面，并将其从策略缓存中删除
-                // 删除LRUCache中双链表最后一个结点
-                LRUCache<PageId, HistoryRecord>.DLinkedNode tailNode = historyCache.removeTail();
-                // 删除LRUCache中定位结点索引的Map对应的结点信息
-                historyCache.cache.remove(tailNode.key);
-                // 更新historyCache的大小
-                historyCache.size--;
-                return tailNode.key;
+                return historyCache.removeLastAndGetKey();
             }
             // 如果historyCache为空，则从kCache中选择页面
-            if(kCache.size > 0) {
-                // 选择kCache中的最后一个页面，并将其从策略缓存中删除
-                // 删除LRUCache中双链表最后一个结点
-                LRUCache<PageId, Page>.DLinkedNode tailNode = kCache.removeTail();
-                // 删除LRUCache中定位结点索引的Map对应的结点信息
-                kCache.cache.remove(tailNode.key);
-                // 更新kCache的大小
-                kCache.size--;
-                return tailNode.key;
+            if (kCache.size > 0) {
+                return kCache.removeLastAndGetKey();
             }
             return null;
         }
@@ -599,25 +637,21 @@ public class BufferPool {
             // TODO:因为LRUCache的get方法会自动将对应结点移动到头部，所以这里不需要再调用moveToHead方法，不需要其他操作
             // 首先从kCache缓存中获取页面，如果不存在，则从historyCache缓存中获取页面
             Page page = kCache.get(pageId);
-            if(page == null) {
+            if (page == null) {
                 // 如果kCache中不存在，则从historyCache中获取页面
                 HistoryRecord historyRecord = historyCache.get(pageId);
-                if(historyRecord != null) {
+                if (historyRecord != null) {
                     // 更新页面访问次数
                     historyRecord.count++;
                     // 如果页面访问次数超过K值，则将其从历史记录缓存中删除，并添加到kCache中
-                    if(historyRecord.count >= k) {
-                        // 删除LRUCache中双链表对应结点
-                        historyCache.removeNode(historyCache.cache.get(pageId));
-                        // 删除LRUCache中定位结点索引的Map对应的结点信息
-                        historyCache.cache.remove(pageId);
-                        // 更新historyCache的大小
-                        historyCache.size--;
+                    if (historyRecord.count >= k) {
+                        // 删除历史记录缓存中的页面
+                        historyCache.remove(pageId);
                         // 将页面添加到kCache中
                         kCache.put(pageId, historyRecord.page);
                     }
                 }
-            }else {
+            } else {
                 // TODO:如果kCache中存在，则不需要做任何操作，因为LRUCache的get方法会自动将对应结点移动到头部
             }
         }
@@ -658,7 +692,7 @@ public class BufferPool {
                 this.capacity = capacity;
                 // 使用伪头部和伪尾部节点
                 head = new DLinkedNode();
-                tail = new DLinkedNode();
+                tail = new LRUCache.DLinkedNode();
                 head.next = tail;
                 tail.prev = head;
             }
@@ -697,6 +731,62 @@ public class BufferPool {
                     node.value = value;
                     moveToHead(node);
                 }
+            }
+
+            // 删除最后一个结点方法
+            public K removeLastAndGetKey() {
+                if (size == 0) {
+                    return null;
+                }
+                // 删除双向链表的尾部节点
+                DLinkedNode node = tail.prev;
+                if (node != null && node != head) {
+                    // 如果 key 存在，从双链表和哈希表中删除对应的结点
+                    // 删除双向链表中的结点
+                    removeNode(node);
+                    // 删除哈希表中的结点
+                    cache.remove(node.key);
+                    // 更新缓存的大小
+                    size--;
+                    return node.key;
+                }
+                return null;
+            }
+
+            // 删除最后一个结点方法
+            public V removeLastAndGetValue() {
+                if (size == 0) {
+                    return null;
+                }
+                // 删除双向链表的尾部节点
+                DLinkedNode node = tail.prev;
+                if (node != null && node != head) {
+                    // 如果 key 存在，从双链表和哈希表中删除对应的结点
+                    // 删除双向链表中的结点
+                    removeNode(node);
+                    // 删除哈希表中的结点
+                    cache.remove(node.key);
+                    // 更新缓存的大小
+                    size--;
+                    return node.value;
+                }
+                return null;
+            }
+
+            // 删除方法
+            public V remove(K key) {
+                DLinkedNode node = cache.get(key);
+                if (node != null) {
+                    // 如果 key 存在，从双链表和哈希表中删除对应的结点
+                    // 删除双向链表中的结点
+                    removeNode(node);
+                    // 删除哈希表中的结点
+                    cache.remove(key);
+                    // 更新缓存的大小
+                    size--;
+                    return node.value;
+                }
+                return null;
             }
 
             private void addToHead(DLinkedNode node) {
