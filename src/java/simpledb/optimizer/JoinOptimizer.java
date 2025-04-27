@@ -238,34 +238,36 @@ public class JoinOptimizer {
      * @return 返回指定大小的所有子集的集合
      */
     public <T> Set<Set<T>> enumerateSubsets(List<T> v, int size) {
-        /**
-         * TODO:例子如下
-         *      v = [1, 2, 3]
-         *      size = 2
-         *      初始：els = [{}]
-         *      第一轮：els = [{1}, {2}, {3}]
-         *      第二轮：els = [{1,2}, {1,3}, {2,3}]
-         */
-
         // 创建结果集，存储元素集(即元素是一个集合)
         Set<Set<T>> els = new HashSet<>();
-        // 为结果集添加元素集(空集)
-        els.add(new HashSet<>());
-        // 迭代更新结果集
-        for (int i = 0; i < size; i++) {
-            // 第i次迭代对应的结果集
-            Set<Set<T>> newels = new HashSet<>();
-            // 遍历前一次迭代的结果集，els中存储的都是size为i的元素集，则els中的每个元素集s都有i个元素，为每个s插入一个新的元素(不能重复)
-            for (Set<T> s : els) {
-                for (T t : v) {
-                    Set<T> news = new HashSet<>(s);
-                    if (news.add(t))
-                        newels.add(news);
-                }
-            }
-            els = newels;
-        }
+        // 全排列枚举
+        dfs(els, v, size, 0, new ArrayList<>());
         return els;
+    }
+
+    /**
+     * dfs进行全排列搜素
+     *
+     * @param els    全局变量，{@link #enumerateSubsets}中所需的结果集
+     * @param v      全局变量，{@link #enumerateSubsets}中使用的列表
+     * @param size   全局变量，{@link #enumerateSubsets}结果集中元素集的大小
+     * @param curIdx 列表v的当前索引
+     * @param path   当前枚举的排列
+     * @param <T>
+     */
+    private <T> void dfs(Set<Set<T>> els, List<T> v, int size, int curIdx, List<T> path) {
+        if (path.size() == size) {
+            els.add(new HashSet<>(path));
+            return;
+        }
+        // TODO:注意的剪枝使用的是列表的长度v.size()，而不是所需元素集的大小size
+        if (curIdx >= v.size()) {
+            return;
+        }
+        path.add(v.get(curIdx));
+        dfs(els, v, size, curIdx + 1, path);
+        path.remove(path.size() - 1);
+        dfs(els, v, size, curIdx + 1, path);
     }
 
     /**
@@ -311,8 +313,8 @@ public class JoinOptimizer {
                 for (LogicalJoinNode joinNodeToRemove : set) {
                     // 计算当前集合的最佳连接顺序
                     CostCard currentPlanCC = computeCostAndCardOfSubplan(stats, filterSelectivities, joinNodeToRemove, set, bestPlanCC.cost, planCache);
-                    // 如果当前集合的最佳连接顺序的成本小于当前集合的最佳连接顺序的成本，则更新当前集合的最佳连接顺序
-                    if (currentPlanCC != null && currentPlanCC.cost < bestPlanCC.cost) {
+                    // 因为computeCostAndCardOfSubplan已经考虑过"当前集合的最佳连接顺序的成本是否小于当前集合的最佳连接顺序的成本"的判断，这里就无需在判断，直接判断是否为空就行
+                    if (currentPlanCC != null) {
                         bestPlanCC = currentPlanCC;
                     }
                 }
@@ -324,7 +326,7 @@ public class JoinOptimizer {
         }
 
         // 打印最佳连接顺序
-        if(explain){
+        if (explain) {
             printJoins(joins, planCache, stats, filterSelectivities);
         }
 
