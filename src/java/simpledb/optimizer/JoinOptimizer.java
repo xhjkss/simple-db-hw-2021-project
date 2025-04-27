@@ -22,6 +22,10 @@ import static simpledb.execution.Join.DEFAULT_BLOCK_CACHE_SIZE;
  */
 public class JoinOptimizer {
     final LogicalPlan p;
+
+    /**
+     * 多表连接的操作顺序
+     */
     final List<LogicalJoinNode> joins;
 
     /**
@@ -215,11 +219,11 @@ public class JoinOptimizer {
             // 1.1 当其中一个属性是主键时，连接产生的元组数量不能大于非主键属性的基数
             if (t1pkey || t2pkey) {
                 card = Math.min(card1, card2);
-            }else {
+            } else {
                 // 1.2 当没有主键时，很难准确说明输出的大小，这里使用一个简单的启发式方法是可以的（比如，取两个表中较大的那个表的大小）
                 card = Math.max(card1, card2);
             }
-        }else {
+        } else {
             // 2.对于范围扫描（range scans），同样很难准确说明大小，输出的大小应该与输入的大小成比例，可以假设笛卡尔积的固定比例会被范围扫描输出（比如30%）
             card = (int) (0.3 * card1 * card2);
         }
@@ -234,13 +238,24 @@ public class JoinOptimizer {
      * @return 返回指定大小的所有子集的集合
      */
     public <T> Set<Set<T>> enumerateSubsets(List<T> v, int size) {
-        Set<Set<T>> els = new HashSet<>();
-        els.add(new HashSet<>());
-        // Iterator<Set> it;
-        // long start = System.currentTimeMillis();
+        /**
+         * TODO:例子如下
+         *      v = [1, 2, 3]
+         *      size = 2
+         *      初始：els = [{}]
+         *      第一轮：els = [{1}, {2}, {3}]
+         *      第二轮：els = [{1,2}, {1,3}, {2,3}]
+         */
 
+        // 创建结果集，存储元素集(即元素是一个集合)
+        Set<Set<T>> els = new HashSet<>();
+        // 为结果集添加元素集(空集)
+        els.add(new HashSet<>());
+        // 迭代更新结果集
         for (int i = 0; i < size; i++) {
+            // 第i次迭代对应的结果集
             Set<Set<T>> newels = new HashSet<>();
+            // 遍历前一次迭代的结果集，els中存储的都是size为i的元素集，则els中的每个元素集s都有i个元素，为每个s插入一个新的元素(不能重复)
             for (Set<T> s : els) {
                 for (T t : v) {
                     Set<T> news = new HashSet<>(s);
@@ -250,9 +265,7 @@ public class JoinOptimizer {
             }
             els = newels;
         }
-
         return els;
-
     }
 
     /**
@@ -270,9 +283,52 @@ public class JoinOptimizer {
             Map<String, Double> filterSelectivities, boolean explain)
             throws ParsingException {
 
-        // some code goes here
-        //Replace the following
-        return joins;
+        /**
+         * TODO:实现方案参考lab3文档：
+         *      1. j = set of join nodes
+         *      2. for (i in 1...|j|):
+         *      3.     for s in {all length i subsets of j}
+         *      4.       bestPlan = {}
+         *      5.       for s' in {all length d-1 subsets of s}
+         *      6.            subplan = optjoin(s')
+         *      7.            plan = best way to join (s-s') to subplan
+         *      8.            if (cost(plan) < cost(bestPlan))
+         *      9.               bestPlan = plan
+         *      10.      optjoin(s) = bestPlan
+         *      11. return optjoin(j)
+         */
+
+        // 初始化全局缓存PlanCache
+        PlanCache planCache = new PlanCache();
+        // 该算法采用了动态规划进行计算，枚举顺序是从小到大，确定了动态规划顺序也是从小到大
+        for (int i = 1; i <= joins.size(); i++) {
+            Set<Set<LogicalJoinNode>> sets = enumerateSubsets(joins, i);
+            for (Set<LogicalJoinNode> set : sets) {
+                // 初始化当前集合的最佳连接顺序对应的CostCard
+                CostCard bestPlanCC = new CostCard();
+                bestPlanCC.cost = Double.MAX_VALUE;
+                // 枚举要删除的连接joinNodeToRemove
+                for (LogicalJoinNode joinNodeToRemove : set) {
+                    // 计算当前集合的最佳连接顺序
+                    CostCard currentPlanCC = computeCostAndCardOfSubplan(stats, filterSelectivities, joinNodeToRemove, set, bestPlanCC.cost, planCache);
+                    // 如果当前集合的最佳连接顺序的成本小于当前集合的最佳连接顺序的成本，则更新当前集合的最佳连接顺序
+                    if (currentPlanCC != null && currentPlanCC.cost < bestPlanCC.cost) {
+                        bestPlanCC = currentPlanCC;
+                    }
+                }
+                // 将当前集合的最佳连接顺序添加到缓存中
+                if (bestPlanCC.plan != null) {
+                    planCache.addPlan(set, bestPlanCC.cost, bestPlanCC.card, bestPlanCC.plan);
+                }
+            }
+        }
+
+        // 打印最佳连接顺序
+        if(explain){
+            printJoins(joins, planCache, stats, filterSelectivities);
+        }
+
+        return planCache.getOrder(new HashSet<>(joins));
     }
 
     // ===================== Private Methods =================================
@@ -307,13 +363,13 @@ public class JoinOptimizer {
         if (this.p.getTableId(j.t2Alias) == null)
             throw new ParsingException("Unknown table " + j.t2Alias);
 
-        String table1Name = Database.getCatalog().getTableName(
-                this.p.getTableId(j.t1Alias));
-        String table2Name = Database.getCatalog().getTableName(
-                this.p.getTableId(j.t2Alias));
+        // 获取所删除连接joinToRemove对应表的相关信息
+        String table1Name = Database.getCatalog().getTableName(this.p.getTableId(j.t1Alias));
+        String table2Name = Database.getCatalog().getTableName(this.p.getTableId(j.t2Alias));
         String table1Alias = j.t1Alias;
         String table2Alias = j.t2Alias;
 
+        // 新建连接集合，删除指定的连接joinToRemove
         Set<LogicalJoinNode> news = new HashSet<>(joinSet);
         news.remove(j);
 
@@ -321,26 +377,22 @@ public class JoinOptimizer {
         int t1card, t2card;
         boolean leftPkey, rightPkey;
 
-        if (news.isEmpty()) { // base case -- both are base relations
+        // 连接集合joinSet移除一个连接join之后就为空，说明传入的joinSet只含有一个join
+        if (news.isEmpty()) {
             prevBest = new ArrayList<>();
+            // 获取所删除连接joinToRemove对应第1个表的扫描成本，基数和对应字段是否是主键
             t1cost = stats.get(table1Name).estimateScanCost();
-            t1card = stats.get(table1Name).estimateTableCardinality(
-                    filterSelectivities.get(j.t1Alias));
+            t1card = stats.get(table1Name).estimateTableCardinality(filterSelectivities.get(j.t1Alias));
             leftPkey = isPkey(j.t1Alias, j.f1PureName);
-
-            t2cost = table2Alias == null ? 0 : stats.get(table2Name)
-                    .estimateScanCost();
-            t2card = table2Alias == null ? 0 : stats.get(table2Name)
-                    .estimateTableCardinality(
-                            filterSelectivities.get(j.t2Alias));
-            rightPkey = table2Alias != null && isPkey(table2Alias,
-                    j.f2PureName);
+            // 获取所删除连接joinToRemove对应第2个表的扫描成本，基数和对应字段是否是主键
+            t2cost = table2Alias == null ? 0 : stats.get(table2Name).estimateScanCost();
+            t2card = table2Alias == null ? 0 : stats.get(table2Name).estimateTableCardinality(filterSelectivities.get(j.t2Alias));
+            rightPkey = table2Alias != null && isPkey(table2Alias, j.f2PureName);
         } else {
-            // news is not empty -- figure best way to join j to news
+            // news不为空，则需找出将j连接到news的最佳方式，获取pc中可能存在的news对应的最佳连接顺序
             prevBest = pc.getOrder(news);
 
-            // possible that we have not cached an answer, if subset
-            // includes a cross product
+            // 如果pc中不存在的news对应的最佳连接顺序，就不用继续计算
             if (prevBest == null) {
                 return null;
             }
@@ -348,46 +400,46 @@ public class JoinOptimizer {
             double prevBestCost = pc.getCost(news);
             int bestCard = pc.getCard(news);
 
-            // estimate cost of right subtree
-            if (doesJoin(prevBest, table1Alias)) { // j.t1 is in prevBest
-                t1cost = prevBestCost; // left side just has cost of whatever
-                // left
-                // subtree is
+            /**
+             * TODO:
+             *  为了保证joinSet生成的是合法的连接树，则必须保证新加入的join节点的左表或右表在prevBest对应连接树中存在。
+             *  即保证新加入的join能按照连接树的形式与prevBest对应连接树拼接起来。
+             */
+            // 所删除连接joinToRemove对应第1个表在prevBest中，即在prevBest对应连接树中存在
+            if (doesJoin(prevBest, table1Alias)) {
+                // 因为所删除连接joinToRemove对应第1个表在prevBest对应连接树中，则其表对应的扫描成本，基数和对应字段是否是主键等信息，则直接使用prevBest对应顺序连接的成本，基数和主键信息
+                t1cost = prevBestCost;
                 t1card = bestCard;
                 leftPkey = hasPkey(prevBest);
 
-                t2cost = j.t2Alias == null ? 0 : stats.get(table2Name)
-                        .estimateScanCost();
-                t2card = j.t2Alias == null ? 0 : stats.get(table2Name)
-                        .estimateTableCardinality(
-                                filterSelectivities.get(j.t2Alias));
-                rightPkey = j.t2Alias != null && isPkey(j.t2Alias,
-                        j.f2PureName);
-            } else if (doesJoin(prevBest, j.t2Alias)) { // j.t2 is in prevbest
-                // (both
-                // shouldn't be)
-                t2cost = prevBestCost; // left side just has cost of whatever
-                // left
-                // subtree is
-                t2card = bestCard;
-                rightPkey = hasPkey(prevBest);
+                // 获取所删除连接joinToRemove对应第2个表的扫描成本，基数和对应字段是否是主键
+                t2cost = j.t2Alias == null ? 0 : stats.get(table2Name).estimateScanCost();
+                t2card = j.t2Alias == null ? 0 : stats.get(table2Name).estimateTableCardinality(filterSelectivities.get(j.t2Alias));
+                rightPkey = j.t2Alias != null && isPkey(j.t2Alias, j.f2PureName);
+            } else if (doesJoin(prevBest, j.t2Alias)) {
+                // 所删除连接joinToRemove对应第2个表在prevBest中，即在prevBest对应连接树中存在
+                // 获取所删除连接joinToRemove对应第1个表的扫描成本，基数和对应字段是否是主键
                 t1cost = stats.get(table1Name).estimateScanCost();
-                t1card = stats.get(table1Name).estimateTableCardinality(
-                        filterSelectivities.get(j.t1Alias));
+                t1card = stats.get(table1Name).estimateTableCardinality(filterSelectivities.get(j.t1Alias));
                 leftPkey = isPkey(j.t1Alias, j.f1PureName);
 
+                // 因为所删除连接joinToRemove对应第2个表在prevBest对应连接树中，则其表对应的扫描成本，基数和对应字段是否是主键等信息，则直接使用prevBest对应顺序连接的成本，基数和主键信息
+                t2cost = prevBestCost;
+                t2card = bestCard;
+                rightPkey = hasPkey(prevBest);
             } else {
-                // don't consider this plan if one of j.t1 or j.t2
-                // isn't a table joined in prevBest (cross product)
+                // 此情况表示无法为joinToRemove找到一个与prevBest对应连接树进行拼接的连接顺序，直接返回null
                 return null;
             }
         }
 
-        // case where prevbest is left
+        // 计算所删除连接joinToRemove的连接成本
         double cost1 = estimateJoinCost(j, t1card, t2card, t1cost, t2cost);
-
+        // 交换所删除连接joinToRemove对应表的连接顺序
         LogicalJoinNode j2 = j.swapInnerOuter();
+        // 计算所删除连接joinToRemove对应表顺序交换后的连接成本
         double cost2 = estimateJoinCost(j2, t2card, t1card, t2cost, t1cost);
+        // 如果交换后连接成本更低，则交换连接顺序
         if (cost2 < cost1) {
             boolean tmp;
             j = j2;
@@ -396,16 +448,17 @@ public class JoinOptimizer {
             rightPkey = leftPkey;
             leftPkey = tmp;
         }
+        // 剪枝
         if (cost1 >= bestCostSoFar)
             return null;
 
+        // 计算joinToRemove与prevBest对应连接树进行拼接后的连接成本和基数
         CostCard cc = new CostCard();
-
-        cc.card = estimateJoinCardinality(j, t1card, t2card, leftPkey,
-                rightPkey, stats);
+        cc.card = estimateJoinCardinality(j, t1card, t2card, leftPkey, rightPkey, stats);
         cc.cost = cost1;
         cc.plan = new ArrayList<>(prevBest);
-        cc.plan.add(j); // prevbest is left -- add new join to end
+        // 因为prevBest是先处理过的，joinToRemove是当前处理的，则将该连接添加到prevBest后面
+        cc.plan.add(j);
         return cc;
     }
 
