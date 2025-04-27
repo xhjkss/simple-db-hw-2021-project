@@ -1,15 +1,17 @@
 package simpledb.optimizer;
 
-/** A LogicalSelectListNode represents a clause in the select list in
- * a LogicalQueryPlan
-*/
+/**
+ * LogicalSelectListNode表示LogicalQueryPlan中选择列表中的一个子句
+ */
 public class LogicalSelectListNode {
-    /** The field name being selected; the name may be (optionally) be
-     * qualified with a table name or alias.
+    /**
+     * 被选择的字段名称；该名称可以（可选地）带有表名或别名限定
      */
     public final String fname;
-   
-    /** The aggregation operation over the field (if any) */
+
+    /**
+     * 对该字段的聚合操作（如果有的话）
+     */
     public final String aggOp;
 
     public LogicalSelectListNode(String aggOp, String fname) {

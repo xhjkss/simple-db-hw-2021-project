@@ -26,21 +26,13 @@ import simpledb.transaction.TransactionId;
 public class JoinOptimizerTest extends SimpleDbTestBase {
 
     /**
-     * Given a matrix of tuples from SystemTestUtil.createRandomHeapFile, create
-     * an identical HeapFile table
-     * 
-     * @param tuples
-     *            Tuples to create a HeapFile from
-     * @param columns
-     *            Each entry in tuples[] must have
-     *            "columns == tuples.get(i).size()"
-     * @param colPrefix
-     *            String to prefix to the column names (the columns are named
-     *            after their column number by default)
-     * @return a new HeapFile containing the specified tuples
-     * @throws IOException
-     *             if a temporary file can't be created to hand to HeapFile to
-     *             open and read its data
+     * 给定一个来自SystemTestUtil.createRandomHeapFile的元组矩阵，创建一个相同的HeapFile表
+     *
+     * @param tuples    用于创建HeapFile的元组
+     * @param columns   tuples[]中的每个条目必须满足"columns == tuples.get(i).size()"
+     * @param colPrefix 列名的前缀（默认情况下，列是按其列号命名的）
+     * @return 一个包含指定元组的新HeapFile
+     * @throws IOException 如果无法创建临时文件来传递给HeapFile以打开和读取其数据
      */
     public static HeapFile createDuplicateHeapFile(
             List<List<Integer>> tuples, int columns, String colPrefix)
@@ -64,7 +56,7 @@ public class JoinOptimizerTest extends SimpleDbTestBase {
     TableStats stats2;
 
     /**
-     * Set up the test; create some initial tables to work with
+     * 设置测试；创建一些初始表以供使用
      */
     @Before
     public void setUp() throws Exception {
@@ -110,15 +102,12 @@ public class JoinOptimizerTest extends SimpleDbTestBase {
     }
 
     /**
-     * Verify that the estimated join costs from estimateJoinCost() are
-     * reasonable we check various order requirements for the output of
-     * estimateJoinCost.
+     * 验证estimateJoinCost()产生的估计连接成本是否合理，我们检查estimateJoinCost输出的各种顺序要求。
      */
     @Test
     public void estimateJoinCostTest() throws ParsingException, IOException {
-        // It's hard to narrow these down much at all, because students
-        // may have implemented custom join algorithms.
-        // So, just make sure the orders of the return values make sense.
+        // 很难对这些进行太多限制，因为学生可能实现了自定义的连接算法。
+        // 所以，只需确保返回值的顺序是合理的。
 
         TransactionId tid = new TransactionId();
         JoinOptimizer jo;
@@ -155,7 +144,7 @@ public class JoinOptimizerTest extends SimpleDbTestBase {
     }
 
     private void checkJoinEstimateCosts(JoinOptimizer jo,
-            LogicalJoinNode equalsJoinNode) {
+                                        LogicalJoinNode equalsJoinNode) {
         int[] card1s = new int[20];
         int[] card2s = new int[card1s.length];
         double[] cost1s = new double[card1s.length];
@@ -215,8 +204,7 @@ public class JoinOptimizerTest extends SimpleDbTestBase {
     }
 
     /**
-     * Verify that the join cardinalities produced by estimateJoinCardinality()
-     * are reasonable
+     * 验证estimateJoinCardinality()产生的连接基数估计是否合理
      */
     @Test
     public void estimateJoinCardinality() throws ParsingException, IOException {
@@ -231,31 +219,31 @@ public class JoinOptimizerTest extends SimpleDbTestBase {
 
         /*
          * Disable these tests as almost any answer could be defensible
-         * 
+         *
          * cardinality = j.estimateJoinCardinality(new
          * LogicalJoinNode(tableName1, tableName2, Integer.toString(3),
          * Integer.toString(4), Predicate.Op.EQUALS),
          * stats1.estimateTableCardinality(0.8),
          * stats2.estimateTableCardinality(0.2), false, false);
-         * 
+         *
          * // We don't specify in what way statistics should be used to improve
          * these estimates. // So, just require that they not be entirely
          * unreasonable. Assert.assertTrue(cardinality > 800);
          * Assert.assertTrue(cardinality <= 2000);
-         * 
+         *
          * cardinality = j.estimateJoinCardinality(new
          * LogicalJoinNode(tableName2, tableName1, Integer.toString(3),
          * Integer.toString(4), Predicate.Op.EQUALS),
          * stats2.estimateTableCardinality(0.2),
          * stats1.estimateTableCardinality(0.8), false, false);
-         * 
+         *
          * Assert.assertTrue(cardinality > 800); Assert.assertTrue(cardinality
          * <= 2000);
          */
 
         cardinality = j.estimateJoinCardinality(new LogicalJoinNode("t1", "t2",
-                "c" + 3, "c" + 4,
-                Predicate.Op.EQUALS), stats1.estimateTableCardinality(0.8),
+                        "c" + 3, "c" + 4,
+                        Predicate.Op.EQUALS), stats1.estimateTableCardinality(0.8),
                 stats2.estimateTableCardinality(0.2), true, false, TableStats
                         .getStatsMap());
 
@@ -266,8 +254,8 @@ public class JoinOptimizerTest extends SimpleDbTestBase {
         Assert.assertTrue(cardinality == 800 || cardinality == 2000);
 
         cardinality = j.estimateJoinCardinality(new LogicalJoinNode("t1", "t2",
-                "c" + 3, "c" + 4,
-                Predicate.Op.EQUALS), stats1.estimateTableCardinality(0.8),
+                        "c" + 3, "c" + 4,
+                        Predicate.Op.EQUALS), stats1.estimateTableCardinality(0.8),
                 stats2.estimateTableCardinality(0.2), false, true, TableStats
                         .getStatsMap());
 
@@ -275,8 +263,7 @@ public class JoinOptimizerTest extends SimpleDbTestBase {
     }
 
     /**
-     * Determine whether the orderJoins implementation is doing a reasonable job
-     * of ordering joins, and not taking an unreasonable amount of time to do so
+     * 确定orderJoins实现是否在合理地对连接进行排序，并且不会花费不合理的时间来完成这项工作
      */
     @Test
     public void orderJoinsTest() throws ParsingException, IOException {
@@ -385,8 +372,7 @@ public class JoinOptimizerTest extends SimpleDbTestBase {
     }
 
     /**
-     * Test a much-larger join ordering, to confirm that it executes in a
-     * reasonable amount of time
+     * 测试一个更大规模的连接排序，以确认它能在合理的时间内执行完成
      */
     @Test(timeout = 60000)
     public void bigOrderJoinsTest() throws IOException,
@@ -529,8 +515,7 @@ public class JoinOptimizerTest extends SimpleDbTestBase {
     }
 
     /**
-     * Test a join ordering with an inequality, to make sure the inequality gets
-     * put as the outermost join
+     * 测试带有不等式的连接排序，以确保不等式被放置在最外层连接
      */
     @Test
     public void nonequalityOrderJoinsTest() throws IOException,

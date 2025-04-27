@@ -3,28 +3,25 @@ package simpledb.optimizer;
 import simpledb.execution.Predicate;
 
 /**
- * A class to represent a fixed-width histogram over a single String-based
- * field.
+ * 基于字符串类型字段的固定宽度直方图实现类。
  */
 public class StringHistogram {
     final IntHistogram hist;
 
     /**
-     * Create a new StringHistogram with a specified number of buckets.
+     * 创建一个具有指定桶数的字符串直方图(StringHistogram)。
      * <p>
-     * Our implementation is written in terms of an IntHistogram by converting
-     * each String to an integer.
-     * 
-     * @param buckets
-     *            the number of buckets
+     * 本实现通过将每个字符串转换为整数，基于IntHistogram来实现。
+     *
+     * @param buckets 要划分的桶数量
      */
     public StringHistogram(int buckets) {
         hist = new IntHistogram(buckets, minVal(), maxVal());
     }
 
     /**
-     * Convert a string to an integer, with the property that if the return
-     * value(s1) < return value(s2), then s1 < s2
+     * 将字符串转换为整数，并保证以下性质：
+     * 若返回值return value(s1) < 返回值return value(s2), 则 s1 < s2
      */
     private int stringToInt(String s) {
         int i;
@@ -36,8 +33,7 @@ public class StringHistogram {
             }
         }
 
-        // XXX: hack to avoid getting wrong results for
-        // strings which don't output in the range min to max
+        // 临时解决方案 - 规避字符串值超出[min,max]范围导致的错误结果
         if (!(s.equals("") || s.equals("zzzz"))) {
             if (v < minVal()) {
                 v = minVal();
@@ -51,30 +47,33 @@ public class StringHistogram {
         return v;
     }
 
-    /** @return the maximum value indexed by the histogram */
+    /**
+     * @return 直方图统计范围内的最大值
+     */
     int maxVal() {
         return stringToInt("zzzz");
     }
 
-    /** @return the minimum value indexed by the histogram */
+    /**
+     * @return 直方图统计范围内的最小值
+     */
     int minVal() {
         return stringToInt("");
     }
 
-    /** Add a new value to thte histogram */
+    /**
+     * 向直方图中添加新值
+     */
     public void addValue(String s) {
         int val = stringToInt(s);
         hist.addValue(val);
     }
 
     /**
-     * Estimate the selectivity (as a double between 0 and 1) of the specified
-     * predicate over the specified string
-     * 
-     * @param op
-     *            The operation being applied
-     * @param s
-     *            The string to apply op to
+     * 预估指定字符串谓词的选择性（返回0到1之间的double值）
+     *
+     * @param op 要应用的比较操作符
+     * @param s  要应用操作符的字符串
      */
     public double estimateSelectivity(Predicate.Op op, String s) {
         int val = stringToInt(s);
@@ -82,12 +81,11 @@ public class StringHistogram {
     }
 
     /**
-     * @return the average selectivity of this histogram.
-     * 
-     *         This is not an indispensable method to implement the basic join
-     *         optimization. It may be needed if you want to implement a more
-     *         efficient optimization
-     * */
+     * @return 本直方图的平均选择性
+     * <p>
+     * 注意：实现基础的连接(join)优化并不强制要求此方法，
+     * 但在需要实现更高效率的优化方案时可能需要使用。
+     */
     public double avgSelectivity() {
         return hist.avgSelectivity();
     }

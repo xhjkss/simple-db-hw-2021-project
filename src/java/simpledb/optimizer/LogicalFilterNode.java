@@ -2,36 +2,46 @@ package simpledb.optimizer;
 
 import simpledb.execution.Predicate;
 
-/** A LogicalFilterNode represents the parameters of a filter in the WHERE clause of a query.
-    <p>
-    Filter is of the form t.f p c
-    <p>
-    Where t is a table, f is a field in t, p is a predicate, and c is a constant
-*/
+/**
+ * LogicalFilterNode表示查询WHERE子句中过滤器的参数。
+ * <p>
+ * 过滤器的形式为 t.f p c
+ * <p>
+ * 其中t是表，f是t中的字段，p是谓词，c是常量
+ */
 public class LogicalFilterNode {
-    /** The alias of a table (or the name if no alias) over which the filter ranges */
+    /**
+     * 过滤器所涉及的表的别名（如果没有别名则为表名）
+     */
     public final String tableAlias;
 
-    /** The predicate in the filter */
+    /**
+     * 过滤器中的谓词
+     */
     public final Predicate.Op p;
-    
-    /* The constant on the right side of the filter */
+
+    /**
+     * 过滤器右侧的常量
+     */
     public final String c;
-    
-    /** The field from t which is in the filter. The pure name, without alias or tablename*/
+
+    /**
+     * 过滤器中来自t的字段。
+     * 这是纯字段名，不包含别名或表名
+     */
     public final String fieldPureName;
-    
+
     public final String fieldQuantifiedName;
-    
+
     public LogicalFilterNode(String table, String field, Predicate.Op pred, String constant) {
         tableAlias = table;
         p = pred;
         c = constant;
         String[] tmps = field.split("[.]");
-        if (tmps.length>1)
-            fieldPureName = tmps[tmps.length-1];
+        if (tmps.length > 1)
+            fieldPureName = tmps[tmps.length - 1];
         else
-            fieldPureName=field;
-        this.fieldQuantifiedName = tableAlias+"."+fieldPureName;
+            fieldPureName = field;
+        this.fieldQuantifiedName = tableAlias + "." + fieldPureName;
     }
 }

@@ -1,17 +1,24 @@
 package simpledb.optimizer;
+
 import simpledb.optimizer.JoinOptimizer;
 import simpledb.optimizer.LogicalJoinNode;
 
 import java.util.List;
 
-/** Class returned by {@link JoinOptimizer#computeCostAndCardOfSubplan} specifying the
-    cost and cardinality of the optimal plan represented by plan.
-*/
+/**
+ * 由{@link JoinOptimizer#computeCostAndCardOfSubplan}返回的类，用于指定由plan表示的最优计划的成本和基数。
+ */
 public class CostCard {
-    /** The cost of the optimal subplan */
+    /**
+     * 最优子计划的成本
+     */
     public double cost;
-    /** The cardinality of the optimal subplan */
+    /**
+     * 最优子计划的基数
+     */
     public int card;
-    /** The optimal subplan */
+    /**
+     * 最优子计划
+     */
     public List<LogicalJoinNode> plan;
 }

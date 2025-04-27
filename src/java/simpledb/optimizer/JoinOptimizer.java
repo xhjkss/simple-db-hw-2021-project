@@ -10,22 +10,25 @@ import java.util.*;
 import javax.swing.*;
 import javax.swing.tree.*;
 
+import static simpledb.execution.Join.DEFAULT_BLOCK_CACHE_SIZE;
+
 /**
- * The JoinOptimizer class is responsible for ordering a series of joins
- * optimally, and for selecting the best instantiation of a join for a given
- * logical plan.
+ * JoinOptimizer类负责对一系列连接操作进行最优排序，并为给定的逻辑计划选择最佳的连接实例化方式。
+ * TODO：
+ *    Cardinality中文译名为：基数。
+ *    1.如果是指一列，那么基数就是不同值的个数。
+ *    2.如果是指一个关系，那么就是整个关系的大小也就是行（tuples）的个数。猜测这么定义是因为一般一个表都是有主键的，那么每一行肯定都是不同的。
+ *    3.如果是指查询的中间结果，也是指结果集的大小。
  */
 public class JoinOptimizer {
     final LogicalPlan p;
     final List<LogicalJoinNode> joins;
 
     /**
-     * Constructor
-     * 
-     * @param p
-     *            the logical plan being optimized
-     * @param joins
-     *            the list of joins being performed
+     * 构造函数
+     *
+     * @param p     正在优化的逻辑计划
+     * @param joins 正在执行的连接操作列表
      */
     public JoinOptimizer(LogicalPlan p, List<LogicalJoinNode> joins) {
         this.p = p;
@@ -33,23 +36,15 @@ public class JoinOptimizer {
     }
 
     /**
-     * Return best iterator for computing a given logical join, given the
-     * specified statistics, and the provided left and right subplans. Note that
-     * there is insufficient information to determine which plan should be the
-     * inner/outer here -- because OpIterator's don't provide any cardinality
-     * estimates, and stats only has information about the base tables. For this
-     * reason, the plan1
-     * 
-     * @param lj
-     *            The join being considered
-     * @param plan1
-     *            The left join node's child
-     * @param plan2
-     *            The right join node's child
+     * 返回用于计算给定逻辑连接的最佳迭代器，基于指定的统计信息以及提供的左右子计划。
+     * 注意，这里没有足够的信息来确定哪个计划应该是内部/外部计划 -- 因为OpIterator不提供任何基数估计，而且统计信息只包含有关基表的信息。
+     * 因此，plan1
+     *
+     * @param lj    正在考虑的连接操作
+     * @param plan1 左连接节点的子节点
+     * @param plan2 右连接节点的子节点
      */
-    public static OpIterator instantiateJoin(LogicalJoinNode lj,
-                                             OpIterator plan1, OpIterator plan2) throws ParsingException {
-
+    public static OpIterator instantiateJoin(LogicalJoinNode lj, OpIterator plan1, OpIterator plan2) throws ParsingException {
         int t1id = 0, t2id = 0;
         OpIterator j;
 
@@ -81,7 +76,7 @@ public class JoinOptimizer {
                 Class<?> c = Class.forName("simpledb.execution.HashEquiJoin");
                 java.lang.reflect.Constructor<?> ct = c.getConstructors()[0];
                 j = (OpIterator) ct
-                        .newInstance(new Object[] { p, plan1, plan2 });
+                        .newInstance(new Object[]{p, plan1, plan2});
             } catch (Exception e) {
                 j = new Join(p, plan1, plan2);
             }
@@ -94,70 +89,84 @@ public class JoinOptimizer {
     }
 
     /**
-     * Estimate the cost of a join.
-     * 
-     * The cost of the join should be calculated based on the join algorithm (or
-     * algorithms) that you implemented for Lab 2. It should be a function of
-     * the amount of data that must be read over the course of the query, as
-     * well as the number of CPU opertions performed by your join. Assume that
-     * the cost of a single predicate application is roughly 1.
-     * 
-     * 
-     * @param j
-     *            A LogicalJoinNode representing the join operation being
-     *            performed.
-     * @param card1
-     *            Estimated cardinality of the left-hand side of the query
-     * @param card2
-     *            Estimated cardinality of the right-hand side of the query
-     * @param cost1
-     *            Estimated cost of one full scan of the table on the left-hand
-     *            side of the query
-     * @param cost2
-     *            Estimated cost of one full scan of the table on the right-hand
-     *            side of the query
-     * @return An estimate of the cost of this query, in terms of cost1 and
-     *         cost2
+     * 估算连接操作的成本。
+     * TODO:连接成本 = IO成本(即扫描表的成本) + CPU成本(运用谓词计算的成本)
+     * <p>
+     * 连接操作的成本应该基于你在Lab 2中实现的连接算法来计算。
+     * 它应该是一个关于查询过程中必须读取的数据量以及你的连接操作执行的CPU操作次数的函数。
+     * 假设单个谓词应用的成本大约为1。
+     *
+     * @param j     表示正在执行的连接操作的LogicalJoinNode
+     * @param card1 查询左侧表的估计基数(TODO:即左侧表的元组数量)
+     * @param card2 查询右侧表的估计基数(TODO:即右侧表的元组数量)
+     * @param cost1 查询左侧表一次完整扫描的估计成本
+     * @param cost2 查询右侧表一次完整扫描的估计成本
+     * @return 该查询的估计成本，以cost1和cost2为基准
      */
-    public double estimateJoinCost(LogicalJoinNode j, int card1, int card2,
-            double cost1, double cost2) {
+    public double estimateJoinCost(LogicalJoinNode j, int card1, int card2, double cost1, double cost2) {
         if (j instanceof LogicalSubplanJoinNode) {
-            // A LogicalSubplanJoinNode represents a subquery.
-            // You do not need to implement proper support for these for Lab 3.
+            // LogicalSubplanJoinNode代表一个子查询。
+            // 你不需要在Lab 3中为这些实现正确的支持。
             return card1 + cost1 + cost2;
         } else {
-            // Insert your code here.
-            // HINT: You may need to use the variable "j" if you implemented
-            // a join algorithm that's more complicated than a basic
-            // nested-loops join.
-            return -1.0;
+            // 在这里插入你的代码。
+            // 提示：如果你实现了一个比基本嵌套循环连接更复杂的连接算法，你可能需要使用变量"j"。
+            double totalCost = 0;
+            /**
+             * TODO:针对简单循环嵌套连接 {@link Join#simpleNestedLoopJoin()}，估计连接成本
+             *      IO成本 = 一次扫描左表的成本(即cost1) + 多次扫描右侧表的成本(对于每个左表元组，都要扫描一次右表，则需要扫描card1次右表，即card1 * cost2)
+             *            = cost1 + card1 * cost2
+             *      CPU成本 = 左表元组数量(即card1) * 右表元组数量(即card2)
+             *             = card1 * card2
+             *      总成本 = IO成本 + CPU成本
+             *            = cost1 + card1 * cost2 + card1 * card2
+             */
+            totalCost = cost1 + card1 * cost2 + card1 * cost2;
+            /**
+             * TODO:针对索引循环嵌套连接(等值连接) {@link Join#indexNestedLoopJoin()}，估计连接成本
+             *      IO成本 = 一次扫描左表的成本(即cost1) + 一次扫描右侧表的成本(即cost2)
+             *            = cost1 + cost2
+             *      CPU成本 = 右表的元组数量(对于右表的一个元组，在左表可能有多个匹配结果，只能计算近似值，使用card2来近似替代)
+             *             = card2
+             *      总成本 = IO成本 + CPU成本
+             *            = cost1 + cost2 + card2
+             */
+//            totalCost = cost1 + cost2 + card2;
+            /**
+             * TODO:针对基于缓存的块嵌套循环连接 {@link Join#cacheBasedBlockNestedLoopJoin()}，估计连接成本
+             *      IO成本 = 一次扫描左表的成本(即cost1) + 多次扫描右侧表的成本(当左侧表缓存区满的时候，就需要扫描一次右侧表，这需要根据LogicalJoinNode j进行计算，获取左侧表元组大小，然后计算缓冲区长度tupleCacheLength，则需要扫描card1 / tupleCacheLength次右表，即card1 / tupleCacheLength * cost2)
+             *            = cost1 + card1 / tupleCacheLength * cost2
+             *      CPU成本 = 左表元组数量(即card1) * 右表元组数量(即card2)
+             *             = card1 * card2
+             *      总成本 = IO成本 + CPU成本
+             *            = cost1 + card1 / tupleCacheLength * cost2 + card1 * card2
+             *
+             * TODO:测试的时侯有问题，因为相关对象并没有存储表别名相关映射信息，导致获取不了表id，所以计算不了{@link Join#cacheBasedBlockNestedLoopJoin()}的连接成本，也不能计算{@link Join#cacheBasedSortMergeJoin()}的连接成本
+             */
+//            Integer tableId = p.getTableId(j.t1Alias);
+//            TupleDesc tupleDesc = Database.getCatalog().getTupleDesc(tableId);
+//            int tupleCacheLength = DEFAULT_BLOCK_CACHE_SIZE / tupleDesc.getSize();
+//            totalCost = cost1 + card1 / tupleCacheLength * cost2 + card1 * card2;
+            return totalCost;
         }
     }
 
     /**
-     * Estimate the cardinality of a join. The cardinality of a join is the
-     * number of tuples produced by the join.
-     * 
-     * @param j
-     *            A LogicalJoinNode representing the join operation being
-     *            performed.
-     * @param card1
-     *            Cardinality of the left-hand table in the join
-     * @param card2
-     *            Cardinality of the right-hand table in the join
-     * @param t1pkey
-     *            Is the left-hand table a primary-key table?
-     * @param t2pkey
-     *            Is the right-hand table a primary-key table?
-     * @param stats
-     *            The table stats, referenced by table names, not alias
-     * @return The cardinality of the join
+     * 估算连接的基数。
+     * 连接的基数是指连接操作产生的元组数量。
+     *
+     * @param j      表示正在执行的连接操作的LogicalJoinNode
+     * @param card1  连接中左表的基数
+     * @param card2  连接中右表的基数
+     * @param t1pkey 左表是否是主键表？
+     * @param t2pkey 右表是否是主键表？
+     * @param stats  表统计信息，通过表名（非别名）引用
+     * @return 连接操作的基数
      */
-    public int estimateJoinCardinality(LogicalJoinNode j, int card1, int card2,
-            boolean t1pkey, boolean t2pkey, Map<String, TableStats> stats) {
+    public int estimateJoinCardinality(LogicalJoinNode j, int card1, int card2, boolean t1pkey, boolean t2pkey, Map<String, TableStats> stats) {
         if (j instanceof LogicalSubplanJoinNode) {
-            // A LogicalSubplanJoinNode represents a subquery.
-            // You do not need to implement proper support for these for Lab 3.
+            // LogicalSubplanJoinNode代表一个子查询。
+            // 你不需要在Lab 3中为这些实现正确的支持。
             return card1;
         } else {
             return estimateTableJoinCardinality(j.p, j.t1Alias, j.t2Alias,
@@ -167,27 +176,62 @@ public class JoinOptimizer {
     }
 
     /**
-     * Estimate the join cardinality of two tables.
-     * */
+     * 估算两个表的连接基数。
+     * <p>
+     * TODO:lab3中的文档重要说明如下：
+     *      注意上述连接计划p中包含形如joincost((t1 join t2) join t3)的表达式。
+     *      要评估这个表达式，你需要某种方法来估算t1 join t2的大小（元组数量）。这个连接基数估算问题比过滤选择度估算问题更难。
+     *      在本实验中，你不需要为此做任何复杂的处理，不过在2.4节的可选练习中包含了一个基于直方图的连接选择度估算方法。
+     *          1.对于等值连接（equality joins）：
+     *              1.1 当其中一个属性是主键时，连接产生的元组数量不能大于非主键属性的基数
+     *              1.2 当没有主键时，很难准确说明输出的大小：
+     *                  可能是两个表基数的乘积（如果两个表的所有元组都具有相同的值），也可能是0
+     *                  使用一个简单的启发式方法是可以的（比如，取两个表中较大的那个表的大小）
+     *          2.对于范围扫描（range scans）：
+     *              同样很难准确说明大小，输出的大小应该与输入的大小成比例，可以假设笛卡尔积的固定比例会被范围扫描输出（比如30%）
+     *              一般来说，范围连接的成本应该大于两个相同大小的表进行非主键相等连接的成本
+     *
+     * @param joinOp         连接谓词
+     * @param table1Alias    第1个表的别名
+     * @param table2Alias    第2个表的别名
+     * @param field1PureName 第1个表的所用连接字段的真实字段名
+     * @param field2PureName 第2个表的所用连接字段的真实字段名
+     * @param card1          第1个表的基数
+     * @param card2          第2个表的基数
+     * @param t1pkey         第1个表的所用连接字段是否是主键
+     * @param t2pkey         第2个表的所用连接字段是否是主键
+     * @param stats          表统计信息，通过表名（非别名）引用
+     * @param tableAliasToId 表别名到表id的映射
+     * @return 连接操作的基数
+     */
     public static int estimateTableJoinCardinality(Predicate.Op joinOp,
                                                    String table1Alias, String table2Alias, String field1PureName,
                                                    String field2PureName, int card1, int card2, boolean t1pkey,
                                                    boolean t2pkey, Map<String, TableStats> stats,
                                                    Map<String, Integer> tableAliasToId) {
         int card = 1;
-        // some code goes here
+        // 1.对于等值连接（equality joins）
+        if (joinOp.equals(Predicate.Op.EQUALS)) {
+            // 1.1 当其中一个属性是主键时，连接产生的元组数量不能大于非主键属性的基数
+            if (t1pkey || t2pkey) {
+                card = Math.min(card1, card2);
+            }else {
+                // 1.2 当没有主键时，很难准确说明输出的大小，这里使用一个简单的启发式方法是可以的（比如，取两个表中较大的那个表的大小）
+                card = Math.max(card1, card2);
+            }
+        }else {
+            // 2.对于范围扫描（range scans），同样很难准确说明大小，输出的大小应该与输入的大小成比例，可以假设笛卡尔积的固定比例会被范围扫描输出（比如30%）
+            card = (int) (0.3 * card1 * card2);
+        }
         return card <= 0 ? 1 : card;
     }
 
     /**
-     * Helper method to enumerate all of the subsets of a given size of a
-     * specified vector.
-     * 
-     * @param v
-     *            The vector whose subsets are desired
-     * @param size
-     *            The size of the subsets of interest
-     * @return a set of all subsets of the specified size
+     * 用于枚举指定向量中给定大小的所有子集的辅助方法。
+     *
+     * @param v    需要获取子集的向量
+     * @param size 感兴趣的子集大小
+     * @return 返回指定大小的所有子集的集合
      */
     public <T> Set<Set<T>> enumerateSubsets(List<T> v, int size) {
         Set<Set<T>> els = new HashSet<>();
@@ -212,24 +256,14 @@ public class JoinOptimizer {
     }
 
     /**
-     * Compute a logical, reasonably efficient join on the specified tables. See
-     * PS4 for hints on how this should be implemented.
-     * 
-     * @param stats
-     *            Statistics for each table involved in the join, referenced by
-     *            base table names, not alias
-     * @param filterSelectivities
-     *            Selectivities of the filter predicates on each table in the
-     *            join, referenced by table alias (if no alias, the base table
-     *            name)
-     * @param explain
-     *            Indicates whether your code should explain its query plan or
-     *            simply execute it
-     * @return A List<LogicalJoinNode> that stores joins in the left-deep
-     *         order in which they should be executed.
-     * @throws ParsingException
-     *             when stats or filter selectivities is missing a table in the
-     *             join, or or when another internal error occurs
+     * 在指定的表上计算一个逻辑的、合理高效的连接。
+     * 参见PS4获取关于如何实现的提示。
+     *
+     * @param stats               连接中涉及的每个表的统计信息，通过基表名称引用，而不是别名
+     * @param filterSelectivities 连接中每个表上的过滤谓词的选择性，通过表别名引用（如果没有别名，则使用基表名称）
+     * @param explain             指示你的代码是否应该解释其查询计划或仅仅执行它
+     * @return 一个List<LogicalJoinNode>，用于存储应该按照左深顺序执行的连接
+     * @throws ParsingException 当统计信息或过滤选择性中缺少连接中的表时，或发生其他内部错误时抛出
      */
     public List<LogicalJoinNode> orderJoins(
             Map<String, TableStats> stats,
@@ -244,34 +278,18 @@ public class JoinOptimizer {
     // ===================== Private Methods =================================
 
     /**
-     * This is a helper method that computes the cost and cardinality of joining
-     * joinToRemove to joinSet (joinSet should contain joinToRemove), given that
-     * all of the subsets of size joinSet.size() - 1 have already been computed
-     * and stored in PlanCache pc.
-     * 
-     * @param stats
-     *            table stats for all of the tables, referenced by table names
-     *            rather than alias (see {@link #orderJoins})
-     * @param filterSelectivities
-     *            the selectivities of the filters over each of the tables
-     *            (where tables are indentified by their alias or name if no
-     *            alias is given)
-     * @param joinToRemove
-     *            the join to remove from joinSet
-     * @param joinSet
-     *            the set of joins being considered
-     * @param bestCostSoFar
-     *            the best way to join joinSet so far (minimum of previous
-     *            invocations of computeCostAndCardOfSubplan for this joinSet,
-     *            from returned CostCard)
-     * @param pc
-     *            the PlanCache for this join; should have subplans for all
-     *            plans of size joinSet.size()-1
-     * @return A {@link CostCard} objects desribing the cost, cardinality,
-     *         optimal subplan
-     * @throws ParsingException
-     *             when stats, filterSelectivities, or pc object is missing
-     *             tables involved in join
+     * 这是一个辅助方法，用于计算将joinToRemove连接到joinSet的成本和基数（joinSet应该包含joinToRemove）。
+     * 前提是所有大小为joinSet.size() - 1的子集都已经计算完成并存储在PlanCache pc中。
+     *
+     * @param stats               所有表的统计信息，通过表名而不是别名来引用 (参见 {@link #orderJoins})
+     * @param filterSelectivities 每个表上过滤器的选择性（表通过别名标识，如果没有别名则使用表名）
+     * @param joinToRemove        要从joinSet中移除的连接
+     * @param joinSet             正在考虑的连接集合
+     * @param bestCostSoFar       目前为止连接joinSet的最佳方式
+     *                            （从之前对该joinSet调用computeCostAndCardOfSubplan的最小值，来自返回的CostCard）
+     * @param pc                  用于此连接的PlanCache；应该包含所有大小为joinSet.size()-1的子计划
+     * @return 一个描述成本、基数和最优子计划的{@link CostCard}对象
+     * @throws ParsingException 当stats、filterSelectivities或pc对象缺少连接中涉及的表时抛出
      */
     @SuppressWarnings("unchecked")
     private CostCard computeCostAndCardOfSubplan(
@@ -333,7 +351,7 @@ public class JoinOptimizer {
             // estimate cost of right subtree
             if (doesJoin(prevBest, table1Alias)) { // j.t1 is in prevBest
                 t1cost = prevBestCost; // left side just has cost of whatever
-                                       // left
+                // left
                 // subtree is
                 t1card = bestCard;
                 leftPkey = hasPkey(prevBest);
@@ -346,10 +364,10 @@ public class JoinOptimizer {
                 rightPkey = j.t2Alias != null && isPkey(j.t2Alias,
                         j.f2PureName);
             } else if (doesJoin(prevBest, j.t2Alias)) { // j.t2 is in prevbest
-                                                        // (both
+                // (both
                 // shouldn't be)
                 t2cost = prevBestCost; // left side just has cost of whatever
-                                       // left
+                // left
                 // subtree is
                 t2card = bestCard;
                 rightPkey = hasPkey(prevBest);
@@ -392,8 +410,7 @@ public class JoinOptimizer {
     }
 
     /**
-     * Return true if the specified table is in the list of joins, false
-     * otherwise
+     * 检查指定的表是否在连接列表中，如果在则返回true，否则返回false
      */
     private boolean doesJoin(List<LogicalJoinNode> joinlist, String table) {
         for (LogicalJoinNode j : joinlist) {
@@ -405,13 +422,10 @@ public class JoinOptimizer {
     }
 
     /**
-     * Return true if field is a primary key of the specified table, false
-     * otherwise
-     * 
-     * @param tableAlias
-     *            The alias of the table in the query
-     * @param field
-     *            The pure name of the field
+     * 检查字段是否是指定表的主键，如果是则返回true，否则返回false
+     *
+     * @param tableAlias 查询中表的别名
+     * @param field      字段的纯名称
      */
     private boolean isPkey(String tableAlias, String field) {
         int tid1 = p.getTableId(tableAlias);
@@ -421,8 +435,7 @@ public class JoinOptimizer {
     }
 
     /**
-     * Return true if a primary key field is joined by one of the joins in
-     * joinlist
+     * 如果连接列表中的某个连接包含主键字段，则返回true
      */
     private boolean hasPkey(List<LogicalJoinNode> joinlist) {
         for (LogicalJoinNode j : joinlist) {
@@ -435,24 +448,17 @@ public class JoinOptimizer {
     }
 
     /**
-     * Helper function to display a Swing window with a tree representation of
-     * the specified list of joins. See {@link #orderJoins}, which may want to
-     * call this when the analyze flag is true.
-     * 
-     * @param js
-     *            the join plan to visualize
-     * @param pc
-     *            the PlanCache accumulated whild building the optimal plan
-     * @param stats
-     *            table statistics for base tables
-     * @param selectivities
-     *            the selectivities of the filters over each of the tables
-     *            (where tables are indentified by their alias or name if no
-     *            alias is given)
+     * 帮助函数，用于显示一个包含指定连接列表树形表示的Swing窗口。
+     * 参见 {@link #orderJoins}，当analyze标志为true时可能会调用此函数。
+     *
+     * @param js            要可视化的连接计划
+     * @param pc            构建最优计划时累积的PlanCache
+     * @param stats         基表的表统计信息
+     * @param selectivities 每个表上过滤器的选择性（表通过别名标识，如果没有别名则使用表名）
      */
     private void printJoins(List<LogicalJoinNode> js, PlanCache pc,
-            Map<String, TableStats> stats,
-            Map<String, Double> selectivities) {
+                            Map<String, TableStats> stats,
+                            Map<String, Double> selectivities) {
 
         JFrame f = new JFrame("Join Plan for " + p.getQuery());
 
@@ -496,7 +502,7 @@ public class JoinOptimizer {
                         + stats.get(table1Name).estimateScanCost()
                         + ", card = "
                         + stats.get(table1Name).estimateTableCardinality(
-                                selectivities.get(j.t1Alias)) + ")");
+                        selectivities.get(j.t1Alias)) + ")");
                 root.add(n);
             } else {
                 // make left child root n
@@ -511,14 +517,14 @@ public class JoinOptimizer {
                 n = new DefaultMutableTreeNode(
                         j.t2Alias == null ? "Subplan"
                                 : (j.t2Alias
-                                        + " (Cost = "
-                                        + stats.get(table2Name)
-                                                .estimateScanCost()
-                                        + ", card = "
-                                        + stats.get(table2Name)
-                                                .estimateTableCardinality(
-                                                        selectivities
-                                                                .get(j.t2Alias)) + ")"));
+                                + " (Cost = "
+                                + stats.get(table2Name)
+                                .estimateScanCost()
+                                + ", card = "
+                                + stats.get(table2Name)
+                                .estimateTableCardinality(
+                                        selectivities
+                                                .get(j.t2Alias)) + ")"));
                 root.add(n);
             } else {
                 // make right child root n

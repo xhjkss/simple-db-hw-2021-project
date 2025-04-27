@@ -15,6 +15,11 @@ public class Join extends Operator {
     private static final long serialVersionUID = 1L;
 
     /**
+     * MySQL中该算法的默认缓冲区大小
+     */
+    public static final int DEFAULT_BLOCK_CACHE_SIZE = 131072;
+
+    /**
      * 用于连接的谓词(predicate)
      */
     private JoinPredicate joinPredicate;
@@ -85,7 +90,7 @@ public class Join extends Operator {
         if (tupleIterator == null) {
             synchronized (this) {
                 if (tupleIterator == null) {
-                    tupleIterator = cacheBasedSortMergeJoin();
+                    tupleIterator = simpleNestedLoopJoin();
                 }
             }
         }
@@ -116,17 +121,17 @@ public class Join extends Operator {
     private TupleIterator indexNestedLoopJoin() throws TransactionAbortedException, DbException {
         ArrayList<Tuple> tuples = new ArrayList<>();
         HashMap<Integer, List<Tuple>> map = new HashMap<>();
-        while (child2.hasNext()) {
-            Tuple tuple2 = child2.next();
-            int key = tuple2.getField(joinPredicate.getField2()).hashCode();
-            map.computeIfAbsent(key, k -> new ArrayList<>()).add(tuple2);
-        }
         while (child1.hasNext()) {
             Tuple tuple1 = child1.next();
             int key = tuple1.getField(joinPredicate.getField1()).hashCode();
+            map.computeIfAbsent(key, k -> new ArrayList<>()).add(tuple1);
+        }
+        while (child2.hasNext()) {
+            Tuple tuple2 = child2.next();
+            int key = tuple2.getField(joinPredicate.getField2()).hashCode();
             List<Tuple> matchingTuples = map.get(key);
             if (matchingTuples != null) {
-                for (Tuple tuple2 : matchingTuples) {
+                for (Tuple tuple1 : matchingTuples) {
                     Tuple newTuple = mergeTuples(tuple1, tuple2);
                     tuples.add(newTuple);
                 }
@@ -140,8 +145,6 @@ public class Join extends Operator {
      */
     private TupleIterator cacheBasedBlockNestedLoopJoin() throws TransactionAbortedException, DbException {
         ArrayList<Tuple> tuples = new ArrayList<>();
-        // MySQL中该算法的默认缓冲区大小
-        int DEFAULT_BLOCK_CACHE_SIZE = 131072;
         // 计算缓存块能容纳左外部关系元组的数量
         int tupleSize = DEFAULT_BLOCK_CACHE_SIZE / child1.getTupleDesc().getSize();
         // 创建缓存块
@@ -196,8 +199,6 @@ public class Join extends Operator {
      */
     private TupleIterator cacheBasedSortMergeJoin() throws TransactionAbortedException, DbException {
         ArrayList<Tuple> tuples = new ArrayList<>();
-        // MySQL中该算法的默认缓冲区大小
-        int DEFAULT_BLOCK_CACHE_SIZE = 131072;
         // 计算缓存块能容纳左外部关系元组的数量
         int tupleSize1 = DEFAULT_BLOCK_CACHE_SIZE / child1.getTupleDesc().getSize();
         // 计算缓存块能容纳右外部关系元组的数量
