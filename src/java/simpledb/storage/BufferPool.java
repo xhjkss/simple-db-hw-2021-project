@@ -5,6 +5,7 @@ import simpledb.common.Permissions;
 import simpledb.common.DbException;
 import simpledb.transaction.TransactionAbortedException;
 import simpledb.transaction.TransactionId;
+import simpledb.transaction.lock.LockManager;
 
 
 import java.io.*;
@@ -38,6 +39,16 @@ public class BufferPool {
     private static int pageSize = DEFAULT_PAGE_SIZE;
 
     /**
+     * 事务获取不到锁时需要等待，由于实际用的是sleep来体现等待，此处参数是sleep的时间
+     */
+    private static final long SLEEP_INTERVAL = 500L;
+
+    /**
+     * 当事务进行了DEADLOCK_DETECTION_FREQUENCY获取锁，且获取不到锁时，就进行死锁检测
+     */
+    private static final int DEADLOCK_DETECTION_FREQUENCY = 5;
+
+    /**
      * 缓冲池中允许的最大页面数
      */
     public final int numPages;
@@ -53,6 +64,11 @@ public class BufferPool {
     private PageReplacementStrategy pageReplacementStrategy;
 
     /**
+     * 锁管理器
+     */
+    private final LockManager lockManager;
+
+    /**
      * 创建一个 BufferPool，最多可缓存 numPages 页。
      *
      * @param numPages 此缓冲池中的最大页数。
@@ -61,6 +77,7 @@ public class BufferPool {
         this.numPages = numPages;
         this.pid2page = new HashMap<>(numPages);
         this.pageReplacementStrategy = new LRUKStrategy();
+        this.lockManager = new LockManager();
     }
 
     public static int getPageSize() {
@@ -91,7 +108,29 @@ public class BufferPool {
      * @throws DbException
      */
     public Page getPage(TransactionId tid, PageId pid, Permissions perm) throws TransactionAbortedException, DbException {
-        // todo: 目前没有使用事务和权限，之后完成事务管理部分再来完善
+        boolean locked = false;
+        Integer count = 0;
+        do {
+            locked = lockManager.tryAcquirePageLock(tid, pid, perm);
+            count++;
+            if (!locked) {
+                if (count >= DEADLOCK_DETECTION_FREQUENCY) {
+                    boolean deadlock = lockManager.detectDeadlock(tid);
+                    // 如果检测到死锁，则杀死该线程
+                    if (deadlock) {
+                        lockManager.clearAllPageLock(tid);
+                        throw new TransactionAbortedException();
+                    }
+                }
+                // todo:这里是线程主动休眠，但是会空转cpu，等研究明白就使用juc来实现线程真正阻塞和唤醒
+                try {
+                    Thread.sleep(SLEEP_INTERVAL);
+                } catch (InterruptedException e) {
+                    throw new RuntimeException(e);
+                }
+            }
+        } while (!locked);
+
         // 直接命中
         if (pid2page.containsKey(pid)) {
             // 使用页面替换策略标记页面
@@ -117,14 +156,14 @@ public class BufferPool {
     }
 
     /**
-     * 解除页面上的锁。调用此函数非常危险，并且可能会导致错误的行为。
+     * 解除页面上的锁。
+     * 调用此函数非常危险，并且可能会导致错误的行为。
      *
      * @param tid 请求解锁的事务ID
      * @param pid 要解锁的页面ID
      */
     public void unsafeReleasePage(TransactionId tid, PageId pid) {
-        // some code goes here
-        // not necessary for lab1|lab2
+        lockManager.releasePageLock(tid, pid);
     }
 
     /**
@@ -145,9 +184,7 @@ public class BufferPool {
      * @return
      */
     public boolean holdsLock(TransactionId tid, PageId pid) {
-        // some code goes here
-        // not necessary for lab1|lab2
-        return false;
+        return lockManager.holdPageLock(tid, pid);
     }
 
 
@@ -234,17 +271,11 @@ public class BufferPool {
      * @throws IOException
      */
     private synchronized void flushPage(PageId pid) throws IOException {
-        try {
-            Page page = getPage(null, pid, null);
-            if (page.isDirty() != null) {
-                DbFile dbFile = Database.getCatalog().getDatabaseFile(pid.getTableId());
-                dbFile.writePage(page);
-                page.markDirty(false, null);
-            }
-        } catch (TransactionAbortedException e) {
-            throw new RuntimeException(e);
-        } catch (DbException e) {
-            throw new RuntimeException(e);
+        Page page = pid2page.get(pid);
+        if (page.isDirty() != null) {
+            DbFile dbFile = Database.getCatalog().getDatabaseFile(pid.getTableId());
+            dbFile.writePage(page);
+            page.markDirty(false, null);
         }
     }
 
@@ -255,8 +286,11 @@ public class BufferPool {
      * @throws IOException
      */
     public synchronized void flushPages(TransactionId tid) throws IOException {
-        // some code goes here
-        // not necessary for lab1|lab2
+        for (PageId pid : pid2page.keySet()) {
+            if (pid2page.get(pid).isDirty() == tid) {
+                flushPage(pid);
+            }
+        }
     }
 
     /**
