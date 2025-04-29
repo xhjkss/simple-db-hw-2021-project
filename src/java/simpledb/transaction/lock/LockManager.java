@@ -383,7 +383,8 @@ public class LockManager {
      * @param pid 页面id
      */
     public boolean pageLocked(PageId pid) {
-        return !pageLockMap.get(pid).isEmpty();
+        List<PageLock> pageLocks = pageLockMap.get(pid);
+        return !pageLocks.isEmpty();
     }
 
     /**

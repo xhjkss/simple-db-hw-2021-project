@@ -17,31 +17,31 @@ import simpledb.transaction.Transaction;
 import simpledb.transaction.TransactionAbortedException;
 
 public class AbortEvictionTest extends SimpleDbTestBase {
-    // Note: This is a direct copy of the EvictTest method,
-    // but the autograder won't necessarily have EvictTest when it runs
-    // AbortEvictionTest, so we can't just cal the EvictTest method
+    // 注意：这是EvictTest方法的直接复制，
+    // 但是当运行AbortEvictionTest时自动评分器不一定会有EvictTest，
+    // 所以我们不能直接调用EvictTest方法
     public static void insertRow(HeapFile f, Transaction t) throws DbException,
             TransactionAbortedException {
-        // Create a row to insert
+        // 创建一行要插入的数据
         TupleDesc twoIntColumns = Utility.getTupleDesc(2);
         Tuple value = new Tuple(twoIntColumns);
         value.setField(0, new IntField(-42));
         value.setField(1, new IntField(-43));
         TupleIterator insertRow = new TupleIterator(Utility.getTupleDesc(2), Collections.singletonList(value));
 
-        // Insert the row
+        // 插入该行
         Insert insert = new Insert(t.getId(), insertRow, f.getId());
         insert.open();
         Tuple result = insert.next();
         assertEquals(SystemTestUtil.SINGLE_INT_DESCRIPTOR, result.getTupleDesc());
-        assertEquals(1, ((IntField)result.getField(0)).getValue());
+        assertEquals(1, ((IntField) result.getField(0)).getValue());
         assertFalse(insert.hasNext());
         insert.close();
     }
 
-    // Note: This is a direct copy of the EvictTest method,
-    // but the autograder won't necessarily have EvictTest when it runs
-    // AbortEvictionTest, so we can't just cal the EvictTest method
+    // 注意：这是EvictTest方法的直接复制，
+    // 但是当运行AbortEvictionTest时自动评分器不一定会有EvictTest，
+    // 所以我们不能直接调用EvictTest方法
     public static boolean findMagicTuple(HeapFile f, Transaction t)
             throws DbException, TransactionAbortedException {
         SeqScan ss = new SeqScan(t.getId(), f.getId(), "");
@@ -49,8 +49,8 @@ public class AbortEvictionTest extends SimpleDbTestBase {
         ss.open();
         while (ss.hasNext()) {
             Tuple v = ss.next();
-            int v0 = ((IntField)v.getField(0)).getValue();
-            int v1 = ((IntField)v.getField(1)).getValue();
+            int v0 = ((IntField) v.getField(0)).getValue();
+            int v1 = ((IntField) v.getField(1)).getValue();
             if (v0 == -42 && v1 == -43) {
                 assertFalse(found);
                 found = true;
@@ -60,29 +60,31 @@ public class AbortEvictionTest extends SimpleDbTestBase {
         return found;
     }
 
-    /** Aborts a transaction and ensures that its effects were actually undone.
-     * This requires dirty pages to <em>not</em> get flushed to disk.
+    /**
+     * 中止一个事务并确保其影响确实被撤销。
+     * 这要求脏页面<em>不能</em>被刷新到磁盘。
      */
-    @Test public void testDoNotEvictDirtyPages()
+    @Test
+    public void testDoNotEvictDirtyPages()
             throws IOException, DbException, TransactionAbortedException {
-        // Allocate a file with ~10 pages of data
-        HeapFile f = SystemTestUtil.createRandomHeapFile(2, 512*10, null, null);
+        // 分配一个包含约10页数据的文件
+        HeapFile f = SystemTestUtil.createRandomHeapFile(2, 512 * 10, null, null);
         Database.resetBufferPool(2);
 
-        // BEGIN TRANSACTION
+        // 开始事务
         Transaction t = new Transaction();
         t.start();
 
-        // Insert a new row
+        // 插入一个新行
         AbortEvictionTest.insertRow(f, t);
 
-        // The tuple must exist in the table
+        // 元组必须存在于表中
         boolean found = AbortEvictionTest.findMagicTuple(f, t);
         assertTrue(found);
-        // ABORT
+        // 事务中止
         t.transactionComplete(true);
 
-        // A second transaction must not find the tuple
+        // 第二个事务不应该找到这个元组
         t = new Transaction();
         t.start();
         found = AbortEvictionTest.findMagicTuple(f, t);
@@ -90,7 +92,9 @@ public class AbortEvictionTest extends SimpleDbTestBase {
         t.commit();
     }
 
-    /** Make test compatible with older version of ant. */
+    /**
+     * Make test compatible with older version of ant.
+     */
     public static junit.framework.Test suite() {
         return new junit.framework.JUnit4TestAdapter(AbortEvictionTest.class);
     }

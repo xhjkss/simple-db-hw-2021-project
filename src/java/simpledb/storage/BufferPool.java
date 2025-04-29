@@ -70,7 +70,7 @@ public class BufferPool {
      */
     public BufferPool(int numPages) {
         this.numPages = numPages;
-        this.pageReplacementStrategy = new FIFOStrategy(numPages);
+        this.pageReplacementStrategy = new LFUStrategy(numPages);
         this.lockManager = new LockManager();
     }
 
@@ -133,10 +133,7 @@ public class BufferPool {
             return page;
         } else {
             // 未命中，访问磁盘加载页面并缓存
-            DbFile dbFile = Database.getCatalog().getDatabaseFile(pid.getTableId());
-            Page newPage = dbFile.readPage(pid);
-            pageReplacementStrategy.putPage(pid, newPage);
-            return newPage;
+            return pageReplacementStrategy.loadPageFromDbFile(pid);
         }
     }
 
@@ -167,8 +164,7 @@ public class BufferPool {
      * @param tid 请求解锁事务ID
      */
     public void transactionComplete(TransactionId tid) {
-        // some code goes here
-        // not necessary for lab1|lab2
+        transactionComplete(tid, true);
     }
 
     /**
@@ -187,14 +183,15 @@ public class BufferPool {
      * 提交或中止给定事务，释放与事务关联的所有锁。
      *
      * @param tid    请求解锁的事务ID
-     * @param commit TODO:一个标志，指示我们应该提交还是中止
+     * @param commit TODO:一个标志，指示我们应该提交还是中止，true为提交，false为中止
      */
     public void transactionComplete(TransactionId tid, boolean commit) {
         if (commit) {
             flushPages(tid);
         } else {
-
+            transactionRollback(tid);
         }
+        lockManager.clearAllPageLock(tid);
     }
 
     /**
@@ -204,7 +201,17 @@ public class BufferPool {
      * @throws IOException
      */
     public void transactionRollback(TransactionId tid) {
-
+        synchronized (pageReplacementStrategy) {
+            pageReplacementStrategy.pid2page.forEach((pageId, page) -> {
+                if (page.isDirty() != null && page.isDirty().equals(tid)) {
+                    try {
+                        pageReplacementStrategy.reloadPageFromDbFile(pageId);
+                    } catch (DbException e) {
+                        throw new RuntimeException(e);
+                    }
+                }
+            });
+        }
     }
 
     /**
@@ -349,6 +356,42 @@ public class BufferPool {
         }
 
         /**
+         * 从数据库文件中加载页面
+         *
+         * @param pid 页面id
+         * @return
+         */
+        public Page loadPageFromDbFile(PageId pid) throws DbException {
+            // 未命中，访问磁盘加载页面并缓存
+            DbFile dbFile = Database.getCatalog().getDatabaseFile(pid.getTableId());
+            Page newPage = dbFile.readPage(pid);
+            putPage(pid, newPage);
+            return newPage;
+        }
+
+        /**
+         * 重新从数据库文件中加载页面
+         *
+         * @param pid 页面id
+         * @return
+         */
+        public Page reloadPageFromDbFile(PageId pid) throws DbException {
+            // 未命中，访问磁盘加载页面并缓存
+            DbFile dbFile = Database.getCatalog().getDatabaseFile(pid.getTableId());
+            Page page = dbFile.readPage(pid);
+            reloadPage(pid, page);
+            return page;
+        }
+
+        /**
+         * 重新加载页面到缓冲池的实际发生动作
+         *
+         * @param pageId
+         * @param page
+         */
+        public abstract void reloadPage(PageId pageId, Page page);
+
+        /**
          * 将页面放入缓冲池
          *
          * @param pageId
@@ -358,7 +401,7 @@ public class BufferPool {
             // 先逐出页面，后添加页面
             // 因为不同策略有限定长度的缓存容器(缓存其他信息)，需要先逐出页面，为缓存容器腾出空间，再添加页面
             Page oldPage = null;
-            if (pid2page.size() > numPages) {
+            if (pid2page.size() >= capacity) {
                 // 逐出页面
                 oldPage = evictPage();
             }
@@ -399,18 +442,39 @@ public class BufferPool {
 
         private FIFOStrategy(int capacity) {
             super(capacity);
-            pageQueue = new ArrayList<Page>(capacity);
+            pageQueue = new ArrayList<>(capacity);
         }
 
         @Override
-        public synchronized void doPutPage(PageId pageId, Page page) {
-            // 添加页面到缓冲池
-            pid2page.put(pageId, page);
-            // 将页面添加到队列中
-            pageQueue.add(page);
+        public void reloadPage(PageId pageId, Page page) {
+            // 更新哈希表中的对象
+            synchronized (pid2page) {
+                pid2page.put(pageId, page);
+            }
+            // 更新队列中的对象
+            synchronized (pageQueue) {
+                for (int i = 0; i <= pageQueue.size() - 1; i++) {
+                    if (pageQueue.get(i).getId().equals(pageId)) {
+                        pageQueue.set(i, page);
+                        return;
+                    }
+                }
+            }
         }
 
-        // TODO:根据lab4文档2.6小节Implementing NO STEAL需求，我们不能驱逐被一个未提交事务持有锁的脏页
+        @Override
+        public void doPutPage(PageId pageId, Page page) {
+            // 添加页面到缓冲池
+            synchronized (pid2page) {
+                pid2page.put(pageId, page);
+            }
+            // 将页面添加到队列中
+            synchronized (pageQueue) {
+                pageQueue.add(page);
+            }
+        }
+
+        // TODO:根据lab4文档2.6小节Implementing NO STEAL需求，我们不能驱逐被一个未提交事务持有锁的脏页(之前理解有误，编码实现有误，另一个意思就是我们可以驱逐被锁住的干净页面)
         @Override
         public Page evictPage() throws DbException {
             if (pageQueue.isEmpty()) {
@@ -418,16 +482,16 @@ public class BufferPool {
             }
 
             synchronized (pageQueue) {
-                if (pageQueue.size() <= capacity) {
+                if (pageQueue.size() < capacity) {
                     return null;
                 }
                 // 选择队列中的从最开始进行搜素，并将其从队列中删除
                 for (Page page : pageQueue) {
-                    if (!lockManager.pageLocked(page.getId()) && pid2page.get(page).isDirty() == null) {
-                        // 从队列中删除页面
-                        pageQueue.remove(page);
+                    if (page.isDirty() == null) {
                         // 从缓冲池中删除页面
                         pid2page.remove(page.getId());
+                        // 从队列中删除页面
+                        pageQueue.remove(page);
                         return page;
                     }
                 }
@@ -451,32 +515,49 @@ public class BufferPool {
         }
 
         @Override
-        public synchronized void doPutPage(PageId pageId, Page page) {
-            // 添加页面到缓冲池
-            pid2page.put(pageId, page);
-            // 将页面添加到缓存中
-            lruCache.put(pageId, page);
+        public void reloadPage(PageId pageId, Page page) {
+            // 更新哈希表中的对象
+            synchronized (pid2page) {
+                pid2page.put(pageId, page);
+            }
+            // 更新LRUCache中的对象
+            synchronized (lruCache) {
+                lruCache.update(pageId, page);
+            }
         }
 
         @Override
+        public void doPutPage(PageId pageId, Page page) {
+            // 添加页面到缓冲池
+            synchronized (pid2page) {
+                pid2page.put(pageId, page);
+            }
+            // 将页面添加到lru缓存中
+            synchronized (lruCache) {
+                lruCache.put(pageId, page);
+            }
+        }
+
+        // TODO:根据lab4文档2.6小节Implementing NO STEAL需求，我们不能驱逐被一个未提交事务持有锁的脏页(之前理解有误，编码实现有误，另一个意思就是我们可以驱逐被锁住的干净页面)
+        @Override
         public Page evictPage() throws DbException {
-            if (lruCache.size <= capacity) {
+            if (lruCache.size < capacity) {
                 return null;
             }
 
             synchronized (lruCache) {
-                if (lruCache.size <= capacity) {
+                if (lruCache.size < capacity) {
                     return null;
                 }
 
                 // 从LRUCache中双链表的尾部开始遍历页面
                 LRUCache<PageId, Page>.DLinkedNode node = lruCache.tail.prev;
                 while (node != lruCache.head) {
-                    if (!lockManager.pageLocked(node.key) && pid2page.get(node.key).isDirty() == null) {
-                        // 从LRUCache中删除页面
-                        lruCache.removeNode(node);
+                    if (node.value.isDirty() == null) {
                         // 从缓冲池中删除页面
                         pid2page.remove(node.key);
+                        // 从LRUCache中删除页面
+                        lruCache.removeNode(node);
                         return node.value;
                     }
                     node = node.prev;
@@ -519,6 +600,11 @@ public class BufferPool {
                 this.page = page;
                 this.count = 0;
             }
+
+            private HistoryRecord(Page page, Integer count) {
+                this.page = page;
+                this.count = count;
+            }
         }
 
         /**
@@ -545,17 +631,46 @@ public class BufferPool {
         }
 
         @Override
-        public synchronized void doPutPage(PageId pageId, Page page) {
-            // 添加页面到缓冲池
-            pid2page.put(pageId, page);
-            // 首先将页面添加到历史记录缓存中
-            historyCache.put(pageId, new HistoryRecord(page));
+        public void reloadPage(PageId pageId, Page page) {
+            // 更新哈希表中的对象
+            synchronized (pid2page) {
+                pid2page.put(pageId, page);
+            }
+            // 更新LRUCache中的对象
+            // 首先从kCache缓存中获取页面，如果不存在，则从historyCache缓存中获取页面
+            synchronized (kCache) {
+                LRUCache<PageId, Page>.DLinkedNode node = kCache.cache.get(pageId);
+                if (node != null) {
+                    node.value = page;
+                    return;
+                }
+            }
+            synchronized (historyCache) {
+                LRUCache<PageId, HistoryRecord>.DLinkedNode node = historyCache.cache.get(pageId);
+                if (node != null) {
+                    HistoryRecord historyRecord = node.value;
+                    historyRecord.page = page;
+                }
+            }
         }
 
         @Override
+        public void doPutPage(PageId pageId, Page page) {
+            // 添加页面到缓冲池
+            synchronized (pid2page) {
+                pid2page.put(pageId, page);
+            }
+            // 首先将页面添加到历史记录缓存中
+            synchronized (historyCache) {
+                historyCache.put(pageId, new HistoryRecord(page));
+            }
+        }
+
+        // TODO:根据lab4文档2.6小节Implementing NO STEAL需求，我们不能驱逐被一个未提交事务持有锁的脏页(之前理解有误，编码实现有误，另一个意思就是我们可以驱逐被锁住的干净页面)
+        @Override
         public Page evictPage() throws DbException {
             // 如果kCache和historyCache都为空，则返回null
-            if (kCache.size + historyCache.size <= capacity) {
+            if (kCache.size + historyCache.size < capacity) {
                 return null;
             }
 
@@ -565,11 +680,11 @@ public class BufferPool {
                     // 从LRUCache中双链表的尾部开始遍历页面
                     LRUCache<PageId, HistoryRecord>.DLinkedNode node = historyCache.tail.prev;
                     while (node != historyCache.head) {
-                        if (!lockManager.pageLocked(node.key) && pid2page.get(node.key).isDirty() == null) {
-                            // 从LRUCache中删除页面
-                            historyCache.removeNode(node);
+                        if (node.value.page.isDirty() == null) {
                             // 从缓冲池中删除页面
                             pid2page.remove(node.key);
+                            // 从LRUCache中删除页面
+                            historyCache.removeNode(node);
                             return node.value.page;
                         }
                         node = node.prev;
@@ -583,11 +698,11 @@ public class BufferPool {
                     // 从LRUCache中双链表的尾部开始遍历页面
                     LRUCache<PageId, Page>.DLinkedNode node = kCache.tail.prev;
                     while (node != kCache.head) {
-                        if (!lockManager.pageLocked(node.key) && pid2page.get(node.key).isDirty() == null) {
-                            // 从LRUCache中删除页面
-                            kCache.removeNode(node);
+                        if (node.value.isDirty() == null) {
                             // 从缓冲池中删除页面
                             pid2page.remove(node.key);
+                            // 从LRUCache中删除页面
+                            kCache.removeNode(node);
                             return node.value;
                         }
                         node = node.prev;
@@ -644,16 +759,31 @@ public class BufferPool {
         }
 
         @Override
-        public synchronized void doPutPage(PageId pageId, Page page) {
-            // 添加页面到缓冲池
-            pid2page.put(pageId, page);
-            // 将页面添加到缓存中
-            cache.put(pageId, page);
+        public void reloadPage(PageId pageId, Page page) {
+            // 更新哈希表中的对象
+            synchronized (pid2page) {
+                pid2page.put(pageId, page);
+            }
+            // 更新LFUCache中的对象
+            cache.update(pageId, page);
         }
 
         @Override
+        public void doPutPage(PageId pageId, Page page) {
+            // 添加页面到缓冲池
+            synchronized (pid2page) {
+                pid2page.put(pageId, page);
+            }
+            // 将页面添加到缓存中
+            synchronized (cache) {
+                cache.put(pageId, page);
+            }
+        }
+
+        // TODO:根据lab4文档2.6小节Implementing NO STEAL需求，我们不能驱逐被一个未提交事务持有锁的脏页(之前理解有误，编码实现有误，另一个意思就是我们可以驱逐被锁住的干净页面)
+        @Override
         public Page evictPage() throws DbException {
-            if (cache.keyTable.size() <= capacity) {
+            if (cache.keyTable.size() < capacity) {
                 return null;
             }
 
@@ -667,13 +797,14 @@ public class BufferPool {
                             continue;
                         }
                         LFUCache<PageId, Page>.Node node = doublyLinkedList.getTail();
-                        while (node != doublyLinkedList.dummyTail) {
-                            if (!lockManager.pageLocked(node.key) && pid2page.get(node.key).isDirty() == null) {
+                        while (node != doublyLinkedList.dummyHead) {
+                            if (node.val.isDirty() == null) {
+                                // 从缓冲池中删除页面
+                                pid2page.remove(node.key);
                                 // 从LFUCache中删除页面
                                 cache.keyTable.remove(node.key);
                                 doublyLinkedList.removeNode(node);
-                                // 从缓冲池中删除页面
-                                pid2page.remove(node.key);
+                                // 特殊处理该缓存策略
                                 if (doublyLinkedList.size == 0 && freq == cache.minFreq) {
                                     cache.freqTable.remove(freq);
                                     cache.minFreq++;
@@ -760,14 +891,15 @@ public class BufferPool {
                 // 添加进哈希表
                 cache.put(key, newNode);
                 // 添加至双向链表的头部
-                addToHead(newNode);
+                // 将结点添加到双链表头部
+                newNode.prev = head;
+                newNode.next = head.next;
+                head.next.prev = newNode;
+                head.next = newNode;
                 ++size;
                 if (size > capacity) {
                     // 如果超出容量，删除双向链表的尾部节点
-                    DLinkedNode tail = removeTail();
-                    // 删除哈希表中对应的项
-                    cache.remove(tail.key);
-                    --size;
+                    removeTail();
                 }
             } else {
                 // 如果 key 存在，先通过哈希表定位，再修改 value，并移到头部
@@ -791,6 +923,14 @@ public class BufferPool {
                 return node.value;
             }
             return null;
+        }
+
+        // TODO:直接修改对应对象，不会影响结点的顺序
+        public void update(K key, V value) {
+            DLinkedNode node = cache.get(key);
+            if (node != null) {
+                node.value = value;
+            }
         }
 
         private void addToHead(DLinkedNode node) {
@@ -876,9 +1016,9 @@ public class BufferPool {
                 if (minFreq == freq) {
                     minFreq += 1;
                 }
-                maxFreq = Math.max(maxFreq, freq + 1);
             }
             // 插入到 freq + 1 中
+            maxFreq = Math.max(maxFreq, freq + 1);
             Node newNode = new Node(key, val, freq + 1);
             DoublyLinkedList list = freqTable.getOrDefault(freq + 1, new DoublyLinkedList());
             list.addFirst(newNode);
@@ -892,22 +1032,23 @@ public class BufferPool {
                 return;
             }
             if (!keyTable.containsKey(key)) {
-                // TODO:在本项目中实际执行LFUCache#put方法，应该是不会执行下面的if内部语句的代码
-                if (keyTable.size() == capacity) {
-                    // 通过 minFreq 拿到 freqTable[minFreq] 链表的末尾节点
-                    Node node = freqTable.get(minFreq).getTail();
-                    keyTable.remove(node.key);
-                    freqTable.get(minFreq).removeNode(node);
-                    if (freqTable.get(minFreq).size == 0) {
-                        freqTable.remove(minFreq);
-                    }
-                }
+//                // TODO:在本项目中实际执行LFUCache#put方法，应该是不会执行下面的if内部语句的代码
+//                if (keyTable.size() == capacity) {
+//                    // 通过 minFreq 拿到 freqTable[minFreq] 链表的末尾节点
+//                    Node node = freqTable.get(minFreq).getTail();
+//                    keyTable.remove(node.key);
+//                    freqTable.get(minFreq).removeNode(node);
+//                    if (freqTable.get(minFreq).size == 0) {
+//                        freqTable.remove(minFreq);
+//                    }
+//                }
+                minFreq = 1;
+                maxFreq = Math.max(maxFreq, 1);
                 Node newNode = new Node(key, value, 1);
                 DoublyLinkedList list = freqTable.getOrDefault(1, new DoublyLinkedList());
                 list.addFirst(newNode);
                 freqTable.put(1, list);
                 keyTable.put(key, newNode);
-                minFreq = 1;
             } else {
                 // 与 get 操作基本一致，除了需要更新缓存的值
                 Node node = keyTable.get(key);
@@ -918,13 +1059,21 @@ public class BufferPool {
                     if (minFreq == freq) {
                         minFreq += 1;
                     }
-                    maxFreq = Math.max(maxFreq, freq + 1);
                 }
+                maxFreq = Math.max(maxFreq, freq + 1);
                 Node newNode = new Node(key, value, freq + 1);
                 DoublyLinkedList list = freqTable.getOrDefault(freq + 1, new DoublyLinkedList());
                 list.addFirst(newNode);
                 freqTable.put(freq + 1, list);
                 keyTable.put(key, newNode);
+            }
+        }
+
+        // TODO:直接修改对应对象，不会影响结点的顺序
+        public void update(K key, V value) {
+            Node node = keyTable.get(key);
+            if (node != null) {
+                node.val = value;
             }
         }
 
