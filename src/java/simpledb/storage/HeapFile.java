@@ -142,6 +142,9 @@ public class HeapFile implements DbFile {
                 page.markDirty(true, tid);
                 // 返回已修改的页面集合
                 return Collections.singletonList(page);
+            }else {
+                // TODO:如果当前页没有空闲槽位，则释放该页面，这样看虽然是违反了2PL，但是并没有在该页面上进行读写，只是读了头部数值，则可以对该页面进行释放，实际对数据的读写阶段是没有违反2PL的
+                Database.getBufferPool().unsafeReleasePage(tid, page.getId());
             }
         }
         // 如果没有空闲页，则需要创建一个新的页，且需要扩展文件

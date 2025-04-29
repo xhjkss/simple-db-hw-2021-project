@@ -6,7 +6,6 @@ import simpledb.transaction.TransactionId;
 
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
  * LockManager
@@ -122,7 +121,7 @@ public class LockManager {
         if (!pageLockMap.containsKey(pid)) {
             synchronized (pageLockMap) {
                 if (!pageLockMap.containsKey(pid)) {
-                    pageLockMap.put(pid, new CopyOnWriteArrayList<>());
+                    pageLockMap.put(pid, new ArrayList<>());
                 }
             }
         }
@@ -230,7 +229,7 @@ public class LockManager {
         // TODO:初始化对应事务所等待的锁信息列表，因为事务id是递增的，之后holdPageLockMap可能会放入许多事务id，所以在必要时才创建。且每个事务对应一个线程，则不需要进行双检锁模式创建。且使用后记得删除对应信息，方便GC
         // TODO:目前事务获取页面锁的实现是通过不断自旋来进行获取，所以只有事务第一次获取对应锁时才会将等待信息加入holdPageLockMap中
         if (!holdPageLockMap.containsKey(tid)) {
-            holdPageLockMap.put(tid, new CopyOnWriteArrayList<>());
+            holdPageLockMap.put(tid, new ArrayList<>());
         }
         // 判断是否已经存在等待信息，如果存在则不需要重复添加
         List<PageLockInfo> pageLockInfos = holdPageLockMap.get(tid);
@@ -249,7 +248,7 @@ public class LockManager {
         // TODO:初始化对应事务所等待的锁信息列表，因为事务id是递增的，之后waitPageLockMap可能会放入许多事务id，所以在必要时才创建。且每个事务对应一个线程，则不需要进行双检锁模式创建。且使用后记得删除对应信息，方便GC
         // TODO:目前事务获取页面锁的实现是通过不断自旋来进行获取，所以只有事务第一次获取对应锁时才会将等待信息加入waitPageLockMap中
         if (!waitPageLockMap.containsKey(tid)) {
-            waitPageLockMap.put(tid, new CopyOnWriteArrayList<>());
+            waitPageLockMap.put(tid, new ArrayList<>());
         }
         // 判断是否已经存在等待信息，如果存在则不需要重复添加
         List<PageLockInfo> pageLockInfos = waitPageLockMap.get(tid);
@@ -274,7 +273,7 @@ public class LockManager {
             return;
         }
         List<PageLockInfo> pageLockInfos = waitPageLockMap.get(tid);
-        if (pageLockInfos != null && !pageLockInfos.isEmpty()) {
+        if (!pageLockInfos.isEmpty()) {
             // 删除对应锁信息
             PageLockInfo pageLockInfo = new PageLockInfo(pid, permissions);
             pageLockInfos.remove(pageLockInfo);
@@ -366,13 +365,25 @@ public class LockManager {
             if (pageLockInfos.isEmpty()) {
                 return false;
             }
-            for (PageLockInfo pageLockInfo : pageLockInfos) {
-                if (pageLockInfo.pageId.equals(pid)) {
-                    return true;
+            // TODO:防止引发并发异常，当前线程在遍历期间，当另一个线程加锁写入时，元素个数会变，可能会导致当前线程读时发生偏移，发生并发异常
+            synchronized (pageLockInfos) {
+                for (PageLockInfo pageLockInfo : pageLockInfos) {
+                    if (pageLockInfo.pageId.equals(pid)) {
+                        return true;
+                    }
                 }
             }
         }
         return false;
+    }
+
+    /**
+     * 页面上是否有锁
+     *
+     * @param pid 页面id
+     */
+    public boolean pageLocked(PageId pid) {
+        return !pageLockMap.get(pid).isEmpty();
     }
 
     /**

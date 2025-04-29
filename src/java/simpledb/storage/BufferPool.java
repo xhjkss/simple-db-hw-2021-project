@@ -345,17 +345,31 @@ public class BufferPool {
         public abstract void doAddNewPage(PageId pageId, Page page);
 
         /**
-         * 逐出页面
+         * 逐出页面，TODO:根据lab4文档2.6小节Implementing NO STEAL需求，我们不能驱逐被一个未提交事务持有锁的脏页
          */
-        private void evictPage() {
-            // 选择要逐出的页面
-            PageId oldPage = selectPage();
-            // 逐出页面
-            try {
-                flushPage(oldPage);
-                pid2page.remove(oldPage);
-            } catch (IOException e) {
-                throw new RuntimeException(e);
+        private void evictPage() throws DbException {
+            boolean evicted = false;
+            while (!evicted && pid2page.size() > 0) {
+                // 选择要逐出的页面
+                PageId oldPage = selectPage();
+                if(!lockManager.pageLocked(oldPage)){
+                    // 锁住该页面，防止其他线程访问该页面，对该页面进行驱逐
+                    synchronized (oldPage) {
+                        if(!lockManager.pageLocked(oldPage) && pid2page.get(oldPage).isDirty() == null){
+                            // 逐出页面
+                            try {
+                                flushPage(oldPage);
+                                pid2page.remove(oldPage);
+                            } catch (IOException e) {
+                                throw new RuntimeException(e);
+                            }
+                            evicted = true;
+                        }
+                    }
+                }
+            }
+            if(!evicted){
+                throw new DbException("All pages are dirty, cannot evict any page");
             }
         }
 
