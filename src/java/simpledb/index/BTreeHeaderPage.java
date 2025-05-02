@@ -88,7 +88,7 @@ public class BTreeHeaderPage implements Page {
      * 计算头部中的字节数，同时为指针预留空间
      */
     private static int getHeaderSize() {
-        // pointerBytes: nextPage and prevPage pointers
+        // TODO:pointerBytes:nextPage和prevPage指针
         int pointerBytes = 2 * INDEX_SIZE;
         return BufferPool.getPageSize() - pointerBytes;
     }

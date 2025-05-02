@@ -185,7 +185,7 @@ public class BTreeFile implements DbFile {
                 Iterator<BTreeEntry> iter = page.iterator();
                 if (iter == null || !iter.hasNext())
                     throw new DbException("No that Entry!");
-                if (f == null){
+                if (f == null) {
                     // TODO:寻找最左侧的叶子页面
                     return findLeafPage(tid, dirtypages, iter.next().getLeftChild(), perm, f);
                 }
@@ -197,7 +197,7 @@ public class BTreeFile implements DbFile {
                      *  疑惑:既然这里的B+树可以存在重复键key，内部结点某个entry左右两侧都可能出现重复键key，为啥这里不用判断左侧页面的是否一定包含key
                      *  可能的答案:这里的方法是获取可能包含键字段 f 的最左叶子页面，如果该页面没有对应key，我们可以从此处叶子结点继续顺序遍历找到对应的key
                      */
-                    if (entry.getKey().compare(Op.GREATER_THAN_OR_EQ, f)){
+                    if (entry.getKey().compare(Op.GREATER_THAN_OR_EQ, f)) {
                         return findLeafPage(tid, dirtypages, entry.getLeftChild(), perm, f);
                     }
                 }
@@ -240,16 +240,56 @@ public class BTreeFile implements DbFile {
      * @see #getParentWithEmptySlots(TransactionId, Map, BTreePageId, Field)
      */
     public BTreeLeafPage splitLeafPage(TransactionId tid, Map<PageId, Page> dirtypages, BTreeLeafPage page, Field field) throws DbException, IOException, TransactionAbortedException {
-        // some code goes here
-        //
-        // Split the leaf page by adding a new page on the right of the existing
-        // page and moving half of the tuples to the new page.  Copy the middle key up
-        // into the parent page, and recursively split the parent as needed to accommodate
-        // the new entry.  getParentWithEmtpySlots() will be useful here.  Don't forget to update
-        // the sibling pointers of all the affected leaf pages.  Return the page into which a
-        // tuple with the given key field should be inserted.
-        return null;
-
+        /**
+         * 通过在现有页面的右侧添加一个新页面并将一半的元组移动到新页面来分裂叶子页面。
+         * 将中间键复制到父页面中，并根据需要递归分裂父页面以容纳新条目。
+         * getParentWithEmptySlots()在这里会很有用。
+         * 不要忘记更新所有受影响的叶子页面的兄弟指针。
+         * 返回应该插入具有给定键字段的元组的页面。
+         */
+        // 创建新的右兄弟页面，目的是将当前页面的一半元组移动到右兄弟页面
+        BTreeLeafPage newRightSiblingPage = (BTreeLeafPage) getEmptyPage(tid, dirtypages, BTreePageId.LEAF);
+        // 获取当前页面的元组迭代器，通过迭代器将当前页面的一半元组移动到右兄弟页面，TODO:注意这里的迭代器是反向迭代器，能提高处理效率
+        Iterator<Tuple> tuples = page.reverseIterator();
+        // 获取当前页面的元组数量
+        int tupleCount = page.getNumTuples();
+        // 元组移动
+        for (int i = 0; i < tupleCount / 2; ++i) {
+            Tuple tuple = tuples.next();
+            page.deleteTuple(tuple);
+            newRightSiblingPage.insertTuple(tuple);
+        }
+        // 维持底层叶子结点页面的双链表结构
+        if (page.getRightSiblingId() != null) {
+            // 获取当前页面之前的右兄弟页面
+            BTreePageId oldRightSiblingPageId = page.getRightSiblingId();
+            BTreeLeafPage oldRightSiblingPage = (BTreeLeafPage) getPage(tid, dirtypages, oldRightSiblingPageId, Permissions.READ_WRITE);
+            oldRightSiblingPage.setLeftSiblingId(newRightSiblingPage.getId());
+            /**
+             * 更新脏页，TODO:由于{@link #getPage(TransactionId, Map, BTreePageId, Permissions)方法如果是读写权限，会自动更新脏页，所以这里不需要再更新}
+             */
+//            dirtypages.put(oldRightSiblingPageId, oldRightSiblingPage);
+        }
+        newRightSiblingPage.setLeftSiblingId(page.getId());
+        newRightSiblingPage.setRightSiblingId(page.getRightSiblingId());
+        page.setRightSiblingId(newRightSiblingPage.getId());
+        // 获取中间关键字，TODO:注意使用了iterator().next()获取了下一个元组
+        Field midKey = newRightSiblingPage.iterator().next().getField(keyField);
+        BTreeEntry entry = new BTreeEntry(midKey, page.getId(), newRightSiblingPage.getId());
+        // 获取父结点页面
+        BTreeInternalPage parentPage = getParentWithEmptySlots(tid, dirtypages, page.getParentId(), midKey);
+        // 将中间关键字插入到父结点中
+        parentPage.insertEntry(entry);
+        // 更新父结点页面的子结点页面的父指针
+        updateParentPointers(tid, dirtypages, parentPage);
+        /**
+         * 更新脏页，TODO:由于{@link #getPage(TransactionId, Map, BTreePageId, Permissions)方法如果是读写权限，会自动更新脏页，所以这里不需要再更新}
+         */
+//        dirtypages.put(page.getId(), page);
+//        dirtypages.put(newRightSiblingPage.getId(), newRightSiblingPage);
+//        dirtypages.put(parentPage.getId(), parentPage);
+        // 返回应该插入键字段为"field"的新元组的叶子页面，TODO:插入重复元组时选择右侧页面进行插入，只有查询时才选择左侧页面
+        return field.compare(Op.GREATER_THAN_OR_EQ, midKey) ? newRightSiblingPage : page;
     }
 
     /**
@@ -271,16 +311,47 @@ public class BTreeFile implements DbFile {
      * @see #updateParentPointers(TransactionId, Map, BTreeInternalPage)
      */
     public BTreeInternalPage splitInternalPage(TransactionId tid, Map<PageId, Page> dirtypages, BTreeInternalPage page, Field field) throws DbException, IOException, TransactionAbortedException {
-        // some code goes here
-        //
-        // Split the internal page by adding a new page on the right of the existing
-        // page and moving half of the entries to the new page.  Push the middle key up
-        // into the parent page, and recursively split the parent as needed to accommodate
-        // the new entry.  getParentWithEmtpySlots() will be useful here.  Don't forget to update
-        // the parent pointers of all the children moving to the new page.  updateParentPointers()
-        // will be useful here.  Return the page into which an entry with the given key field
-        // should be inserted.
-        return null;
+        /**
+         * 通过在现有页面的右侧添加一个新页面并将一半的条目移动到新页面来分裂内部页面。
+         * 将中间键推上到父页面中，并根据需要递归分裂父页面以容纳新条目。
+         * getParentWithEmptySlots()在这里会很有用。不要忘记更新移动到新页面的所有子节点的父指针。
+         * updateParentPointers()在这里会很有用。返回应该插入具有给定键字段的条目的页面。
+         */
+        // 创建新的右兄弟页面，目的是将当前页面的一半元组移动到右兄弟页面
+        BTreeInternalPage newRightSiblingPage = (BTreeInternalPage) getEmptyPage(tid, dirtypages, BTreePageId.INTERNAL);
+        // 获取当前页面的元组迭代器，通过迭代器将当前页面的一半元组移动到右兄弟页面，TODO:注意这里的迭代器是反向迭代器，能提高处理效率
+        Iterator<BTreeEntry> entrys = page.reverseIterator();
+        // 获取当前页面的元组数量
+        int entryCount = page.getNumEntries();
+        // 条目移动
+        for (int i = 0; i < entryCount / 2; ++i) {
+            BTreeEntry entry = entrys.next();
+            // TODO:与分裂叶节点不同的是内部节点的单位是Entry，用于唯一标示的则是entry中的RecordId的，而插入操作则会改变RecordId，因此需要先删除后插入
+            page.deleteKeyAndRightChild(entry);
+            newRightSiblingPage.insertEntry(entry);
+        }
+        // 获取中间关键字并从当前页面中删除
+        BTreeEntry midEntry = entrys.next();
+        page.deleteKeyAndRightChild(midEntry);
+        Field midKey = midEntry.getKey();
+        // 包装插入到父页面的条目
+        BTreeEntry newEntry = new BTreeEntry(midKey, page.getId(), newRightSiblingPage.getId());
+        // 获取父结点页面
+        BTreeInternalPage parentPage = getParentWithEmptySlots(tid, dirtypages, page.getParentId(), midKey);
+        // 将中间关键字插入到父结点中
+        parentPage.insertEntry(newEntry);
+        // 更新相关页面的指针
+        updateParentPointers(tid, dirtypages, parentPage);
+        updateParentPointers(tid, dirtypages, page);
+        updateParentPointers(tid, dirtypages, newRightSiblingPage);
+        /**
+         * 更新脏页，TODO:由于{@link #getPage(TransactionId, Map, BTreePageId, Permissions)方法如果是读写权限，会自动更新脏页，所以这里不需要再更新}
+         */
+//        dirtypages.put(page.getId(), page);
+//        dirtypages.put(newRightSiblingPage.getId(), newRightSiblingPage);
+//        dirtypages.put(parentPage.getId(), parentPage);
+        // 返回应该插入键字段为"field"的新元组的叶子页面，TODO:插入重复元组时选择右侧页面进行插入，只有查询时才选择左侧页面
+        return field.compare(Op.GREATER_THAN_OR_EQ, midKey) ? newRightSiblingPage : page;
     }
 
     /**
@@ -300,33 +371,30 @@ public class BTreeFile implements DbFile {
     private BTreeInternalPage getParentWithEmptySlots(TransactionId tid, Map<PageId, Page> dirtypages, BTreePageId parentId, Field field) throws DbException, IOException, TransactionAbortedException {
         BTreeInternalPage parent = null;
 
-        // create a parent node if necessary
-        // this will be the new root of the tree
+        // 如果需要，创建一个父节点，这将成为树的新根
         if (parentId.pgcateg() == BTreePageId.ROOT_PTR) {
             parent = (BTreeInternalPage) getEmptyPage(tid, dirtypages, BTreePageId.INTERNAL);
 
-            // update the root pointer
-            BTreeRootPtrPage rootPtr = (BTreeRootPtrPage) getPage(tid, dirtypages,
-                    BTreeRootPtrPage.getId(tableid), Permissions.READ_WRITE);
-            BTreePageId prevRootId = rootPtr.getRootId(); //save prev id before overwriting.
+            // 更新根指针
+            BTreeRootPtrPage rootPtr = (BTreeRootPtrPage) getPage(tid, dirtypages, BTreeRootPtrPage.getId(tableid), Permissions.READ_WRITE);
+            //保存覆盖前的根页面id
+            BTreePageId prevRootId = rootPtr.getRootId();
             rootPtr.setRootId(parent.getId());
 
-            // update the previous root to now point to this new root.
+            // 更新之前的根节点，使其现在指向这个新的根节点。
             BTreePage prevRootPage = (BTreePage) getPage(tid, dirtypages, prevRootId, Permissions.READ_WRITE);
             prevRootPage.setParentId(parent.getId());
         } else {
-            // lock the parent page
-            parent = (BTreeInternalPage) getPage(tid, dirtypages, parentId,
-                    Permissions.READ_WRITE);
+            // 锁定父页面
+            parent = (BTreeInternalPage) getPage(tid, dirtypages, parentId, Permissions.READ_WRITE);
         }
 
-        // split the parent if needed
+        // 如果需要，分裂父页面
         if (parent.getNumEmptySlots() == 0) {
             parent = splitInternalPage(tid, dirtypages, parent, field);
         }
 
         return parent;
-
     }
 
     /**
@@ -340,13 +408,13 @@ public class BTreeFile implements DbFile {
      * @throws TransactionAbortedException
      */
     private void updateParentPointer(TransactionId tid, Map<PageId, Page> dirtypages, BTreePageId pid, BTreePageId child) throws DbException, TransactionAbortedException {
+        // 获取子节点页面
         BTreePage p = (BTreePage) getPage(tid, dirtypages, child, Permissions.READ_ONLY);
-
+        // 更新子结点页面的父指针
         if (!p.getParentId().equals(pid)) {
             p = (BTreePage) getPage(tid, dirtypages, child, Permissions.READ_WRITE);
             p.setParentId(pid);
         }
-
     }
 
     /**
@@ -360,13 +428,17 @@ public class BTreeFile implements DbFile {
      * @see #updateParentPointer(TransactionId, Map, BTreePageId, BTreePageId)
      */
     private void updateParentPointers(TransactionId tid, Map<PageId, Page> dirtypages, BTreeInternalPage page) throws DbException, TransactionAbortedException {
+        // TODO:使用这个方法的场景是分裂内部页面，转移页面内容时需要调用该方法，更新对应子结点页面的父指针
+        // 获取内部页面的迭代器
         Iterator<BTreeEntry> it = page.iterator();
         BTreePageId pid = page.getId();
         BTreeEntry e = null;
         while (it.hasNext()) {
             e = it.next();
+            // TODO:这里更新的是对应条目entry的左侧子结点页面
             updateParentPointer(tid, dirtypages, pid, e.getLeftChild());
         }
+        // TODO:这里更新的是最后一个条目entry的右侧子结点页面
         if (e != null) {
             updateParentPointer(tid, dirtypages, pid, e.getRightChild());
         }
@@ -395,6 +467,8 @@ public class BTreeFile implements DbFile {
             Page p = Database.getBufferPool().getPage(tid, pid, perm);
             if (perm == Permissions.READ_WRITE) {
                 dirtypages.put(pid, p);
+                // TODO:这里需要对页面进行标记位脏，不然页面置换算法会将这些变脏的页面之间置换，且不会刷新到磁盘中
+                p.markDirty(true, tid);
             }
             return p;
         }
@@ -411,25 +485,24 @@ public class BTreeFile implements DbFile {
      */
     public List<Page> insertTuple(TransactionId tid, Tuple t) throws DbException, IOException, TransactionAbortedException {
         Map<PageId, Page> dirtypages = new HashMap<>();
-
-        // get a read lock on the root pointer page and use it to locate the root page
+        // 获取根指针页面的读锁并使用它来定位根页面
         BTreeRootPtrPage rootPtr = getRootPtrPage(tid, dirtypages);
         BTreePageId rootId = rootPtr.getRootId();
 
-        if (rootId == null) { // the root has just been created, so set the root pointer to point to it
+        // 根节点刚刚被创建，所以设置根指针指向它
+        if (rootId == null) {
             rootId = new BTreePageId(tableid, numPages(), BTreePageId.LEAF);
             rootPtr = (BTreeRootPtrPage) getPage(tid, dirtypages, BTreeRootPtrPage.getId(tableid), Permissions.READ_WRITE);
             rootPtr.setRootId(rootId);
         }
 
-        // find and lock the left-most leaf page corresponding to the key field,
-        // and split the leaf page if there are no more slots available
+        // 找到并锁定与键字段对应的最左叶子页面，如果没有更多可用的槽位，则分裂叶子页面
         BTreeLeafPage leafPage = findLeafPage(tid, dirtypages, rootId, Permissions.READ_WRITE, t.getField(keyField));
         if (leafPage.getNumEmptySlots() == 0) {
             leafPage = splitLeafPage(tid, dirtypages, leafPage, t.getField(keyField));
         }
 
-        // insert the tuple into the leaf page
+        // 将元组插入到叶子页面中
         leafPage.insertTuple(t);
 
         return new ArrayList<>(dirtypages.values());
@@ -797,7 +870,7 @@ public class BTreeFile implements DbFile {
      * @throws TransactionAbortedException
      */
     public int getEmptyPageNo(TransactionId tid, Map<PageId, Page> dirtypages) throws DbException, IOException, TransactionAbortedException {
-        // get a read lock on the root pointer page and use it to locate the first header page
+        // 获取根指针页面的读锁并用它来定位第一个头页面
         BTreeRootPtrPage rootPtr = getRootPtrPage(tid, dirtypages);
         BTreePageId headerId = rootPtr.getHeaderId();
         int emptyPageNo = 0;
@@ -805,7 +878,7 @@ public class BTreeFile implements DbFile {
         if (headerId != null) {
             BTreeHeaderPage headerPage = (BTreeHeaderPage) getPage(tid, dirtypages, headerId, Permissions.READ_ONLY);
             int headerPageCount = 0;
-            // try to find a header page with an empty slot
+            // 尝试找到一个有空槽的头页面
             while (headerPage != null && headerPage.getEmptySlot() == -1) {
                 headerId = headerPage.getNextPageId();
                 if (headerId != null) {
@@ -816,22 +889,21 @@ public class BTreeFile implements DbFile {
                 }
             }
 
-            // if headerPage is not null, it must have an empty slot
+            // 如果headerPage不为空，它必定有一个空槽
             if (headerPage != null) {
                 headerPage = (BTreeHeaderPage) getPage(tid, dirtypages, headerId, Permissions.READ_WRITE);
                 int emptySlot = headerPage.getEmptySlot();
                 headerPage.markSlotUsed(emptySlot, true);
+                // TODO:计算新的空页面编号，既不是BTreeHeaderPage类型，也不是BTreeRootPtrPage类型，是BTreeInternalPage或BTreeLeafPage类型的
                 emptyPageNo = headerPageCount * BTreeHeaderPage.getNumSlots() + emptySlot;
             }
         }
 
-        // at this point if headerId is null, either there are no header pages
-        // or there are no free slots
+        // 处理到这里时，可能是headerPage为空，没有头页面。或者headerPage不为空，但是没有空闲槽位
         if (headerId == null) {
             synchronized (this) {
-                // create the new page
-                BufferedOutputStream bw = new BufferedOutputStream(
-                        new FileOutputStream(f, true));
+                // 创建新页面
+                BufferedOutputStream bw = new BufferedOutputStream(new FileOutputStream(f, true));
                 byte[] emptyData = BTreeInternalPage.createEmptyPageData();
                 bw.write(emptyData);
                 bw.close();
@@ -858,20 +930,21 @@ public class BTreeFile implements DbFile {
      * @see #setEmptyPage(TransactionId, Map, int)
      */
     private Page getEmptyPage(TransactionId tid, Map<PageId, Page> dirtypages, int pgcateg) throws DbException, IOException, TransactionAbortedException {
-        // create the new page
+        // 创建新页面
         int emptyPageNo = getEmptyPageNo(tid, dirtypages);
         BTreePageId newPageId = new BTreePageId(tableid, emptyPageNo, pgcateg);
 
-        // write empty page to disk
+        // 将空页面写入磁盘
         RandomAccessFile rf = new RandomAccessFile(f, "rw");
         rf.seek(BTreeRootPtrPage.getPageSize() + (long) (emptyPageNo - 1) * BufferPool.getPageSize());
         rf.write(BTreePage.createEmptyPageData());
         rf.close();
 
-        // make sure the page is not in the buffer pool	or in the local cache
+        // 确保该页面不在缓冲池或本地缓存中
         Database.getBufferPool().discardPage(newPageId);
         dirtypages.remove(newPageId);
 
+        // 从缓冲池中获取新页面
         return getPage(tid, dirtypages, newPageId, Permissions.READ_WRITE);
     }
 

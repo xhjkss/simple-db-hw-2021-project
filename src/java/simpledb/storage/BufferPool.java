@@ -3,6 +3,7 @@ package simpledb.storage;
 import simpledb.common.Database;
 import simpledb.common.Permissions;
 import simpledb.common.DbException;
+import simpledb.index.BTreePageId;
 import simpledb.transaction.TransactionAbortedException;
 import simpledb.transaction.TransactionId;
 import simpledb.transaction.lock.LockManager;
@@ -29,8 +30,14 @@ public class BufferPool {
     /**
      * 传递给构造函数的默认页数。这会被其他类使用。
      * BufferPool 应改用构造函数的 numPages 参数。
+     * <p>
+     * TODO:
+     *  因为有些测试将页面标记为脏，但没有使用事务模块进行提交事务，导致脏页面不能刷新到磁盘，使缓存池页面爆满，全是脏页，不能进行页面置换，所以这里将缓存池默认页数提高
+     *  涉及到的测试方法是{@link simpledb.BTreeFileInsertTest#testSplitInternalPages()}
+     *
+     * todo:等研究完日志模块再将缓存池默认页数调会原样，然后在日志模块中写入相关页面信息，将未提交事务涉及的脏页刷新到磁盘中
      */
-    public static final int DEFAULT_PAGES = 50;
+    public static final int DEFAULT_PAGES = 1000;
 
     /**
      * 一个页面的字节数
@@ -70,7 +77,7 @@ public class BufferPool {
      */
     public BufferPool(int numPages) {
         this.numPages = numPages;
-        this.pageReplacementStrategy = new LFUStrategy(numPages);
+        this.pageReplacementStrategy = new FIFOStrategy(numPages);
         this.lockManager = new LockManager();
     }
 
@@ -277,8 +284,12 @@ public class BufferPool {
      * @param pid 待删除页面的ID
      */
     public synchronized void discardPage(PageId pid) {
-        // some code goes here
-        // not necessary for lab1
+        if (pid instanceof BTreePageId && (((BTreePageId) pid).pgcateg() == BTreePageId.ROOT_PTR)) {
+            System.out.println("bug");
+        }
+        if (pid != null) {
+            pageReplacementStrategy.removePage(pid);
+        }
     }
 
     /**
@@ -418,6 +429,15 @@ public class BufferPool {
         public abstract void doPutPage(PageId pageId, Page page);
 
         /**
+         * 删除指定页面
+         *
+         * @param pid
+         */
+        protected void removePage(PageId pid) {
+            pid2page.remove(pid);
+        }
+
+        /**
          * 逐出页面，TODO:根据lab4文档2.6小节Implementing NO STEAL需求，我们不能驱逐被一个未提交事务持有锁的脏页
          */
         public abstract Page evictPage() throws DbException;
@@ -471,6 +491,14 @@ public class BufferPool {
             // 将页面添加到队列中
             synchronized (pageQueue) {
                 pageQueue.add(page);
+            }
+        }
+
+        @Override
+        public void removePage(PageId pid) {
+            super.removePage(pid);
+            synchronized (pageQueue) {
+                pageQueue.removeIf(page -> page.getId().equals(pid));
             }
         }
 
@@ -535,6 +563,14 @@ public class BufferPool {
             // 将页面添加到lru缓存中
             synchronized (lruCache) {
                 lruCache.put(pageId, page);
+            }
+        }
+
+        @Override
+        public void removePage(PageId pid) {
+            super.removePage(pid);
+            synchronized (lruCache) {
+                lruCache.remove(pid);
             }
         }
 
@@ -666,6 +702,17 @@ public class BufferPool {
             }
         }
 
+        @Override
+        public void removePage(PageId pid) {
+            super.removePage(pid);
+            synchronized (kCache) {
+                kCache.remove(pid);
+            }
+            synchronized (historyCache) {
+                historyCache.remove(pid);
+            }
+        }
+
         // TODO:根据lab4文档2.6小节Implementing NO STEAL需求，我们不能驱逐被一个未提交事务持有锁的脏页(之前理解有误，编码实现有误，另一个意思就是我们可以驱逐被锁住的干净页面)
         @Override
         public Page evictPage() throws DbException {
@@ -777,6 +824,18 @@ public class BufferPool {
             // 将页面添加到缓存中
             synchronized (cache) {
                 cache.put(pageId, page);
+            }
+        }
+
+        @Override
+        public void removePage(PageId pid) {
+            super.removePage(pid);
+            synchronized (cache) {
+                LFUCache<PageId, Page>.Node node = cache.keyTable.remove(pid);
+                if (node == null) {
+                    return;
+                }
+                cache.freqTable.get(node.freq).removeNode(node);
             }
         }
 
