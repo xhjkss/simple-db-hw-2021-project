@@ -1,6 +1,7 @@
 package simpledb.storage;
 
 import java.io.Serializable;
+import java.util.Objects;
 
 /**
  * RecordId 是对特定表的特定页面上的特定元组的引用。
@@ -68,8 +69,7 @@ public class RecordId implements Serializable {
      */
     @Override
     public int hashCode() {
-        // 简单位操作，高效但需避免冲突
-        return (pageId.hashCode() << 5) + tupleNo;
+        return Objects.hash(pageId, tupleNo);
     }
 
 }

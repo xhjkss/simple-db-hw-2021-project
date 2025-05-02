@@ -6,135 +6,133 @@ import simpledb.storage.RecordId;
 import java.io.Serializable;
 
 /**
- * Each instance of BTreeEntry stores one key and two child page ids. It is used
- * by BTreeInternalPage as an abstraction to iterate through the entries stored inside. 
- * All of the entries or tuples in the left child page should be less than or equal to 
- * the key, and all of the entries or tuples in the right child page should be greater 
- * than or equal to the key.
- * 
- * Note that updating a BTreeEntry does not actually change the data stored on the page 
- * identified by its recordId. After updating a BTreeEntry object, you must call 
- * BTreeInternalPage.updateEntry() in order for the changes to take effect.
+ * BTreeEntry的每个实例存储一个键值和两个子页面ID。
+ * 它被BTreeInternalPage用作遍历内部存储条目的抽象。
+ * 左子页面中的所有条目或元组应小于或等于键值，右子页面中的所有条目或元组应大于或等于键值。
+ * <p>
+ * 注意，更新BTreeEntry并不会实际改变由其recordId标识的页面上存储的数据。
+ * 在更新BTreeEntry对象后，你必须调用BTreeInternalPage.updateEntry()才能使更改生效。
  *
  * @see BTreeInternalPage
  * @see BTreeInternalPage#updateEntry(BTreeEntry)
- *
  */
 public class BTreeEntry implements Serializable {
 
-	private static final long serialVersionUID = 1L;
-	
-	/**
-	 * The key of this entry
-	 * */
-	private Field key;
+    private static final long serialVersionUID = 1L;
 
-	/**
-	 * The left child page id
-	 * */
-	private BTreePageId leftChild;
+    /**
+     * 此条目的键值
+     */
+    private Field key;
 
-	/**
-	 * The right child page id
-	 * */
-	private BTreePageId rightChild;
+    /**
+     * 左子页面ID
+     */
+    private BTreePageId leftChild;
 
-	/**
-	 * The record id of this entry
-	 * */
-	private RecordId rid; // null if not stored on any page
+    /**
+     * 右子页面ID
+     */
+    private BTreePageId rightChild;
 
-	/**
-	 * Constructor to create a new BTreeEntry
-	 * @param key - the key
-	 * @param leftChild - page id of the left child
-	 * @param rightChild - page id of the right child
-	 */
-	public BTreeEntry(Field key, BTreePageId leftChild, BTreePageId rightChild) {
-		this.key = key;
-		this.leftChild = leftChild;
-		this.rightChild = rightChild;
-	}
-	
-	/**
-	 * @return the key
-	 */
-	public Field getKey() {
-		return key;
-	}
-	
-	/**
-	 * @return the left child page id
-	 */
-	public BTreePageId getLeftChild() {
-		return leftChild;
-	}
-	
-	/**
-	 * @return the right child page id
-	 */
-	public BTreePageId getRightChild() {
-		return rightChild;
-	}
-	
-	/**
-	 * @return the record id of this entry, representing the location of this entry
-	 * in a BTreeFile. May be null if this entry is not stored on any page in the file
-	 */
-	public RecordId getRecordId() {
-		return rid;
-	}
-	
-	/**
-	 * Set the key for this entry. Note that updating a BTreeEntry does not 
-	 * actually change the data stored on the page identified by its recordId.  After
-	 * calling this method, you must call BTreeInternalPage.updateEntry() in order for
-	 * it to take effect.
-	 * @param key - the new key
-	 * @see BTreeInternalPage#updateEntry(BTreeEntry)
-	 */
-	public void setKey(Field key) {
-		this.key = key;
-	}
-	
-	/**
-	 * Set the left child id for this entry.  Note that updating a BTreeEntry does not 
-	 * actually change the data stored on the page identified by its recordId.  After
-	 * calling this method, you must call BTreeInternalPage.updateEntry() in order for
-	 * it to take effect.
-	 * @param leftChild - the new left child
-	 * @see BTreeInternalPage#updateEntry(BTreeEntry)
-	 */
-	public void setLeftChild(BTreePageId leftChild) {
-		this.leftChild = leftChild;
-	}
-	
-	/**
-	 * Set the right child id for this entry.  Note that updating a BTreeEntry does not 
-	 * actually change the data stored on the page identified by its recordId.  After
-	 * calling this method, you must call BTreeInternalPage.updateEntry() in order for
-	 * it to take effect.
-	 * @param rightChild - the new right child
-	 * @see BTreeInternalPage#updateEntry(BTreeEntry)
-	 */
-	public void setRightChild(BTreePageId rightChild) {
-		this.rightChild = rightChild;
-	}
-	
-	/**
-	 * set the record id for this entry
-	 * @param rid - the new record id
-	 */
-	public void setRecordId(RecordId rid) {
-		this.rid = rid;
-	}
-	
-	/**
-	 * Prints a representation of this BTreeEntry
-	 */
-	public String toString() {
-		return "[" + leftChild.getPageNumber() + "|" + key + "|" + rightChild.getPageNumber() + "]";
-	}
-	
+    /**
+     * 此条目的记录ID。
+     * 如果未存储在任何页面上则为null。
+     */
+    private RecordId rid;
+
+    /**
+     * 创建新BTreeEntry的构造函数
+     *
+     * @param key        - 键值
+     * @param leftChild  - 左子页面的页面ID
+     * @param rightChild - 右子页面的页面ID
+     */
+    public BTreeEntry(Field key, BTreePageId leftChild, BTreePageId rightChild) {
+        this.key = key;
+        this.leftChild = leftChild;
+        this.rightChild = rightChild;
+    }
+
+    /**
+     * @return 返回键值
+     */
+    public Field getKey() {
+        return key;
+    }
+
+    /**
+     * @return 返回左子页面ID
+     */
+    public BTreePageId getLeftChild() {
+        return leftChild;
+    }
+
+    /**
+     * @return 返回右子页面ID
+     */
+    public BTreePageId getRightChild() {
+        return rightChild;
+    }
+
+    /**
+     * @return 返回此条目的记录ID，表示该条目在BTreeFile中的位置。如果该条目未存储在文件的任何页面上，可能为null
+     */
+    public RecordId getRecordId() {
+        return rid;
+    }
+
+    /**
+     * 设置此条目的键值。
+	 * 注意，更新BTreeEntry并不会实际改变由其recordId标识的页面上存储的数据。
+	 * 在调用此方法后，你必须调用BTreeInternalPage.updateEntry()才能使更改生效。
+     *
+     * @param key - 新的键值
+     * @see BTreeInternalPage#updateEntry(BTreeEntry)
+     */
+    public void setKey(Field key) {
+        this.key = key;
+    }
+
+    /**
+     * 设置此条目的左子页面ID。
+	 * 注意，更新BTreeEntry并不会实际改变由其recordId标识的页面上存储的数据。
+	 * 在调用此方法后，你必须调用BTreeInternalPage.updateEntry()才能使更改生效。
+     *
+     * @param leftChild - 新的左子页面
+     * @see BTreeInternalPage#updateEntry(BTreeEntry)
+     */
+    public void setLeftChild(BTreePageId leftChild) {
+        this.leftChild = leftChild;
+    }
+
+    /**
+     * 设置此条目的右子页面ID。
+	 * 注意，更新BTreeEntry并不会实际改变由其recordId标识的页面上存储的数据。
+	 * 在调用此方法后，你必须调用BTreeInternalPage.updateEntry()才能使更改生效。
+     *
+     * @param rightChild - 新的右子页面
+     * @see BTreeInternalPage#updateEntry(BTreeEntry)
+     */
+    public void setRightChild(BTreePageId rightChild) {
+        this.rightChild = rightChild;
+    }
+
+    /**
+     * 设置此条目的记录ID
+     *
+     * @param rid - 新的记录ID
+     */
+    public void setRecordId(RecordId rid) {
+        this.rid = rid;
+    }
+
+    /**
+     * 打印此BTreeEntry的字符串表示
+     */
+    public String toString() {
+        return "[" + leftChild.getPageNumber() + "|" + key + "|" + rightChild.getPageNumber() + "]";
+    }
+
 }
 

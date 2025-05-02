@@ -1,5 +1,7 @@
 package simpledb.storage;
 
+import java.util.Objects;
+
 /**
  * HeapPage 对象的唯一标识符
  */
@@ -45,8 +47,7 @@ public class HeapPageId implements PageId {
      * @see BufferPool
      */
     public int hashCode() {
-        // 简单位操作，高效但需避免冲突
-        return (tableId << 5) | pageNo;
+        return Objects.hash(tableId, pageNo);
     }
 
     /**

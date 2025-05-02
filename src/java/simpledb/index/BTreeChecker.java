@@ -13,13 +13,11 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Map;
 
-/**
- * Created by orm on 10/7/15.
- */
+
 public class BTreeChecker {
 
     /**
-     * This class is only used for error-checking code.
+     * 此类仅用于错误检查代码。
      */
     static class SubtreeSummary {
         public int depth;
@@ -28,7 +26,8 @@ public class BTreeChecker {
         public BTreePageId ptrRight;
         public BTreePageId rightmostId;
 
-        SubtreeSummary() {}
+        SubtreeSummary() {
+        }
 
         SubtreeSummary(BTreeLeafPage base, int depth) {
             this.depth = depth;
@@ -41,9 +40,9 @@ public class BTreeChecker {
         }
 
         static SubtreeSummary checkAndMerge(SubtreeSummary accleft, SubtreeSummary right) {
-            assert(accleft.depth == right.depth);
-            assert(accleft.ptrRight.equals(right.leftmostId));
-            assert(accleft.rightmostId.equals(right.ptrLeft));
+            assert (accleft.depth == right.depth);
+            assert (accleft.ptrRight.equals(right.leftmostId));
+            assert (accleft.rightmostId.equals(right.ptrLeft));
 
             SubtreeSummary ans = new SubtreeSummary();
             ans.depth = accleft.depth;
@@ -58,12 +57,12 @@ public class BTreeChecker {
     }
 
     /**
-     * checks the integrity of the tree:
-     * 1) parent pointers.
-     * 2) sibling pointers.
-     * 3) range invariants.
-     * 4) record to page pointers.
-     * 5) occupancy invariants. (if enabled)
+     * 检查树的完整性：
+     * 1) 父指针
+     * 2) 兄弟指针
+     * 3) 范围不变量
+     * 4) 记录到页面的指针
+     * 5) 占用率不变量（如果启用）
      */
     public static void checkRep(BTreeFile bt, TransactionId tid, Map<PageId, Page> dirtypages,
                                 boolean checkOccupancy) throws
@@ -83,8 +82,8 @@ public class BTreeChecker {
                                        BTreePageId pageId, Field lowerBound, Field upperBound,
                                        BTreePageId parentId, boolean checkOccupancy, int depth) throws
             TransactionAbortedException, DbException {
-        BTreePage page = (BTreePage )bt.getPage(tid, dirtypages, pageId, Permissions.READ_ONLY);
-        assert(page.getParentId().equals(parentId));
+        BTreePage page = (BTreePage) bt.getPage(tid, dirtypages, pageId, Permissions.READ_ONLY);
+        assert (page.getParentId().equals(parentId));
 
         if (page.getId().pgcateg() == BTreePageId.LEAF) {
             BTreeLeafPage bpage = (BTreeLeafPage) page;
@@ -106,7 +105,7 @@ public class BTreeChecker {
                 lowerBound = prev.getKey();
             }
 
-            assert(acc != null);
+            assert (acc != null);
             BTreeEntry curr = prev; // for one entry case.
             while (it.hasNext()) {
                 curr = it.next();
@@ -125,7 +124,7 @@ public class BTreeChecker {
 
             return acc;
         } else {
-            assert(false); // no other page types allowed inside the tree.
+            assert (false); // no other page types allowed inside the tree.
             return null;
         }
     }
