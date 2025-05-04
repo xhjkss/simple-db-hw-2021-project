@@ -50,28 +50,28 @@ public class Transaction {
     }
 
     /**
-     * 处理事务提交 或 中止的详细信息
+     * 处理事务提交 或 事务中止
      *
      * @param abort
      * @throws IOException
      */
     public void transactionComplete(boolean abort) throws IOException {
-
         if (started) {
-            //write abort log record and rollback transaction
+            // 写入中止日志记录并回滚事务
             if (abort) {
-                Database.getLogFile().logAbort(tid); //does rollback too
-            } 
+                // 同时执行回滚操作
+                Database.getLogFile().logAbort(tid);
+            }
 
-            // Release locks and flush pages if needed
-            Database.getBufferPool().transactionComplete(tid, !abort); // release locks
+            // 释放锁并在需要时刷新页面
+            Database.getBufferPool().transactionComplete(tid, !abort);
 
-            // write commit log record
+            // 写入提交日志记录
             if (!abort) {
             	Database.getLogFile().logCommit(tid);
             }
 
-            //setting this here means we could possibly write multiple abort records -- OK?
+            // 在这里设置意味着我们可能会写入多个中止记录 -- 可以吗？
             started = false;
         }
     }

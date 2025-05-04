@@ -10,28 +10,21 @@ import java.util.*;
 import java.lang.reflect.*;
 
 /*
-LogFile implements the recovery subsystem of SimpleDb.  This class is
-able to write different log records as needed, but it is the
-responsibility of the caller to ensure that write ahead logging and
-two-phase locking discipline are followed.  <p>
-
-<u> Locking note: </u>
+LogFile实现了SimpleDb的恢复子系统。该类能够根据需要写入不同的日志记录，但调用者有责任确保遵循预写日志和两阶段锁定规则。
+<p>
+<u> 锁定说明：</u>
 <p>
 
-Many of the methods here are synchronized (to prevent concurrent log
-writes from happening); many of the methods in BufferPool are also
-synchronized (for similar reasons.)  Problem is that BufferPool writes
-log records (on page flushed) and the log file flushes BufferPool
-pages (on checkpoints and recovery.)  This can lead to deadlock.  For
-that reason, any LogFile operation that needs to access the BufferPool
-must not be declared synchronized and must begin with a block like:
+这里的许多方法都是同步的（以防止并发日志写入发生）；BufferPool中的许多方法也是同步的（出于类似原因）。
+问题在于BufferPool写入日志记录（在页面刷新时），而日志文件刷新BufferPool页面（在检查点和恢复时），这可能导致死锁。
+因此，任何需要访问BufferPool的LogFile操作都不能声明为同步的，并且必须以如下代码块开始：
 
 <p>
 <pre>
     synchronized (Database.getBufferPool()) {
        synchronized (this) {
 
-       ..
+       ...
 
        }
     }
@@ -39,45 +32,59 @@ must not be declared synchronized and must begin with a block like:
 */
 
 /**
-<p> The format of the log file is as follows:
-
-<ul>
-
-<li> The first long integer of the file represents the offset of the
-last written checkpoint, or -1 if there are no checkpoints
-
-<li> All additional data in the log consists of log records.  Log
-records are variable length.
-
-<li> Each log record begins with an integer type and a long integer
-transaction id.
-
-<li> Each log record ends with a long integer file offset representing
-the position in the log file where the record began.
-
-<li> There are five record types: ABORT, COMMIT, UPDATE, BEGIN, and
-CHECKPOINT
-
-<li> ABORT, COMMIT, and BEGIN records contain no additional data
-
-<li>UPDATE RECORDS consist of two entries, a before image and an
-after image.  These images are serialized Page objects, and can be
-accessed with the LogFile.readPageData() and LogFile.writePageData()
-methods.  See LogFile.print() for an example.
-
-<li> CHECKPOINT records consist of active transactions at the time
-the checkpoint was taken and their first log record on disk.  The format
-of the record is an integer count of the number of transactions, as well
-as a long integer transaction id and a long integer first record offset
-for each active transaction.
-
-</ul>
-*/
+ * <p> 日志文件的格式如下：
+ *
+ * <ul>
+ *
+ * <li> 文件的第一个长整型表示最后写入的检查点的偏移量，如果没有检查点则为-1
+ *
+ * <li> 日志中的所有附加数据都由日志记录组成。日志记录的长度是可变的。
+ *
+ * <li> 每个日志记录以整型类型和长整型事务ID开始。
+ *
+ * <li> 每个日志记录以长整型文件偏移量结束，表示日志文件中记录开始的位置。
+ *
+ * <li> 有五种记录类型：ABORT（中止）、COMMIT（提交）、UPDATE（更新）、BEGIN（开始）和 CHECKPOINT（检查点）
+ *
+ * <li> ABORT、COMMIT和BEGIN记录不包含额外数据
+ *
+ * <li> UPDATE记录由两个条目组成，一个是前镜像，一个是后镜像。这些镜像是序列化的Page对象，
+ *      可以通过LogFile.readPageData()和LogFile.writePageData()方法访问。参见 {@link LogFile#print()}获取示例。
+ *
+ * <li> CHECKPOINT记录包含检查点创建时的活动事务及其在磁盘上的第一个日志记录。记录的格式是：
+ *      事务数量的整数计数，以及每个活动事务的长整型事务ID和长整型第一条记录偏移量。
+ * <p>
+ *      TODO：
+ *       检查点(checkpoint)在日志文件中的主要作用是优化恢复过程并减少日志文件大小。具体来说：
+ *       1.加速恢复过程：当数据库崩溃后重启时，只需要从最近的检查点开始恢复，而不必从日志文件的开头开始。这大大减少了恢复所需的时间。
+ *       2.日志截断：检查点允许系统安全地删除旧的日志记录。在logTruncate()方法中可以看到，系统会找出检查点之前所有活跃事务的最早日志记录，然后可以安全地删除更早的记录。
+ *       3.记录活跃事务状态：检查点记录了创建时所有未完成事务的ID及其第一条日志记录的位置，这对于恢复过程中确定哪些事务需要回滚或重做非常重要。
+ *
+ * </ul>
+ *
+ * <p>
+ * TODO:
+ *  在数据库中会常见steal和force这两个单词，详解如下:
+ *  1.steal/no-steal策略:
+ *      steal/no-steal主要决定了磁盘上是否会包含uncommitted的数据。
+ *      如果是steal策略，那么此时磁盘上就可能包含uncommitted的数据，因此系统需要记录undo log，以防事务abort时进行回滚（roll-back）。
+ *      如果是no steal策略，就表示磁盘上不会存在uncommitted数据，因此无需回滚操作，也就无需记录undo log。
+ *  2.force/no-force策略:
+ *      force/no-force主要决定了磁盘上是否会不包含已经committed的数据。。
+ *      force策略表示事务在committed之后必须将所有更新立刻持久化到磁盘，这样会导致磁盘发生很多小的写操作（更可能是随机写）。
+ *      no-force表示事务在committed之后可以不立即持久化到磁盘，这样可以缓存很多的更新批量持久化到磁盘，这样可以降低磁盘操作次数（提升顺序写），但是如果committed之后发生crash，那么此时已经committed的事务数据将会丢失（因为还没有持久化到磁盘），因此系统需要记录redo log，在系统重启时候进行前滚（roll-forward）操作。
+ *  3.现状
+ *      现在DBMS常用的是steal/no-force策略，因此一般都需要记录redo log和undo log。
+ *      这样可以获得较快的运行时性能，代价就是在数据库恢复（recovery）的时候需要做很多的事情，增大了系统重启的时间。
+ * <p>
+ * 参考链接:https://blog.csdn.net/Singularinty/article/details/80747290
+ */
 public class LogFile {
 
     final File logFile;
     private RandomAccessFile raf;
-    Boolean recoveryUndecided; // no call to recover() and no append to log
+    // 没有调用recover()且没有向日志追加内容
+    Boolean recoveryUndecided;
 
     static final int ABORT_RECORD = 1;
     static final int COMMIT_RECORD = 2;
@@ -89,45 +96,55 @@ public class LogFile {
     final static int INT_SIZE = 4;
     final static int LONG_SIZE = 8;
 
-    long currentOffset = -1;//protected by this
-//    int pageSize;
-    int totalRecords = 0; // for PatchTest //protected by this
+    long currentOffset = -1;
 
-    final Map<Long,Long> tidToFirstLogRecord = new HashMap<>();
+    int totalRecords = 0;
 
-    /** Constructor.
-        Initialize and back the log file with the specified file.
-        We're not sure yet whether the caller is creating a brand new DB,
-        in which case we should ignore the log file, or whether the caller
-        will eventually want to recover (after populating the Catalog).
-        So we make this decision lazily: if someone calls recover(), then
-        do it, while if someone starts adding log file entries, then first
-        throw out the initial log file contents.
+    /**
+     * 事务ID到事务在日志文件中第一个记录的偏移量的映射。
+     * <p>
+     * 事务调用BEGIN时会往map里put一个tid和对应的offset进去。
+     * 在事务完成(COMMIT或ABORT)以后会删除这个map里对应的tid的记录。
+     */
+    final Map<Long, Long> tidToFirstLogRecord = new HashMap<>();
 
-        @param f The log file's name
-    */
+    /**
+     * 构造函数。
+     * 初始化并使用指定文件作为日志文件的后备存储。
+     * 我们目前还不确定调用者是创建全新的数据库（在这种情况下我们应该忽略日志文件），还是最终希望进行恢复（在填充目录后）。
+     * 因此，我们延迟做出这个决定：如果有人调用recover()，那么就执行恢复，而如果有人开始添加日志文件条目，那么首先丢弃初始日志文件内容。
+     *
+     * @param f 日志文件的名称
+     */
     public LogFile(File f) throws IOException {
-	this.logFile = f;
+        this.logFile = f;
         raf = new RandomAccessFile(f, "rw");
         recoveryUndecided = true;
 
-        // install shutdown hook to force cleanup on close
-        // Runtime.getRuntime().addShutdownHook(new Thread() {
-                // public void run() { shutdown(); }
-            // });
+        // 安装关闭钩子以在关闭时强制清理
+//        Runtime.getRuntime().addShutdownHook(new Thread() {
+//            public void run() {
+//                shutdown();
+//            }
+//        });
 
-        //XXX WARNING -- there is nothing that verifies that the specified
-        // log file actually corresponds to the current catalog.
-        // This could cause problems since we log tableids, which may or
-        // may not match tableids in the current catalog.
+        /**
+         * TODO:
+         *  没有任何机制验证指定的日志文件实际上对应于当前目录。
+         *  这可能会导致问题，因为我们记录表ID，这些ID可能与当前目录中的表ID匹配，也可能不匹配。
+         */
     }
 
-    // we're about to append a log record. if we weren't sure whether the
-    // DB wants to do recovery, we're sure now -- it didn't. So truncate
-    // the log.
+    /**
+     * 追加一条日志记录。
+     * <p>
+     * 如果数据库未决定恢复，则截断日志
+     */
     void preAppend() throws IOException {
+        // 日志记录数加一
         totalRecords++;
-        if(recoveryUndecided){
+        // 如果数据库未决定恢复，则截断日志
+        if (recoveryUndecided) {
             recoveryUndecided = false;
             raf.seek(0);
             raf.setLength(0);
@@ -140,46 +157,51 @@ public class LogFile {
     public synchronized int getTotalRecords() {
         return totalRecords;
     }
-    
-    /** Write an abort record to the log for the specified tid, force
-        the log to disk, and perform a rollback
-        @param tid The aborting transaction.
-    */
+
+    /**
+     * 为指定的tid写入中止记录到日志，强制日志写入磁盘，并执行回滚操作
+     *
+     * @param tid 正在中止的事务
+     */
     public void logAbort(TransactionId tid) throws IOException {
-        // must have buffer pool lock before proceeding, since this
-        // calls rollback
-
+        // 验证当前事务是否活跃
+        if (!tidToFirstLogRecord.containsKey(tid.getId())) {
+            return;
+        }
+        // 必须在继续之前获取缓冲池锁，因为这会调用回滚
         synchronized (Database.getBufferPool()) {
-
-            synchronized(this) {
+            synchronized (this) {
+                Debug.log("ABORT");
+                // 日志记录数加一
                 preAppend();
-                //Debug.log("ABORT");
-                //should we verify that this is a live transaction?
-
-                // must do this here, since rollback only works for
-                // live transactions (needs tidToFirstLogRecord)
+                // 事务中止，则需要进行回滚
                 rollback(tid);
-
+                // 写入中止记录
                 raf.writeInt(ABORT_RECORD);
                 raf.writeLong(tid.getId());
                 raf.writeLong(currentOffset);
                 currentOffset = raf.getFilePointer();
                 force();
+                // 事务终止时删除map中的记录
                 tidToFirstLogRecord.remove(tid.getId());
             }
         }
     }
 
-    /** Write a commit record to disk for the specified tid,
-        and force the log to disk.
-
-        @param tid The committing transaction.
-    */
+    /**
+     * 为指定的tid写入提交记录到磁盘，并强制日志写入磁盘。
+     *
+     * @param tid 正在提交的事务。
+     */
     public synchronized void logCommit(TransactionId tid) throws IOException {
-        preAppend();
+        // 验证当前事务是否活跃
+        if (!tidToFirstLogRecord.containsKey(tid.getId())) {
+            return;
+        }
         Debug.log("COMMIT " + tid.getId());
-        //should we verify that this is a live transaction?
-
+        // 日志记录数加一
+        preAppend();
+        // 写入提交记录
         raf.writeInt(COMMIT_RECORD);
         raf.writeLong(tid.getId());
         raf.writeLong(currentOffset);
@@ -188,70 +210,96 @@ public class LogFile {
         tidToFirstLogRecord.remove(tid.getId());
     }
 
-    /** Write an UPDATE record to disk for the specified tid and page
-        (with provided         before and after images.)
-        @param tid The transaction performing the write
-        @param before The before image of the page
-        @param after The after image of the page
-
-        @see Page#getBeforeImage
-    */
-    public  synchronized void logWrite(TransactionId tid, Page before,
-                                       Page after)
-        throws IOException  {
+    /**
+     * 为指定的tid和页面写入UPDATE记录到磁盘（提供前镜像和后镜像）。
+     *
+     * @param tid    执行写入的事务
+     * @param before 页面的前镜像
+     * @param after  页面的后镜像
+     * @see Page#getBeforeImage
+     */
+    public synchronized void logWrite(TransactionId tid, Page before, Page after) throws IOException {
         Debug.log("WRITE, offset = " + raf.getFilePointer());
+        // 日志记录数加一
         preAppend();
-        /* update record conists of
-
-           record type
-           transaction id
-           before page data (see writePageData)
-           after page data
-           start offset
-        */
+        /**
+         * 更新记录包含:
+         * 记录类型
+         * 事务id
+         * 前页面数据（参见writePageData）
+         * 后页面数据
+         * 开始偏移量
+         */
+        // 写入日志
         raf.writeInt(UPDATE_RECORD);
         raf.writeLong(tid.getId());
-
-        writePageData(raf,before);
-        writePageData(raf,after);
+        writePageData(raf, before);
+        writePageData(raf, after);
         raf.writeLong(currentOffset);
         currentOffset = raf.getFilePointer();
-
         Debug.log("WRITE OFFSET = " + currentOffset);
     }
 
-    void writePageData(RandomAccessFile raf, Page p) throws IOException{
+    /**
+     * 向日志文件写入页面数据
+     *
+     * @param raf 日志文件对应的随机访问文件
+     * @param p   要写入的页面
+     */
+    void writePageData(RandomAccessFile raf, Page p) throws IOException {
+        /**
+         * 写入的页面数据格式如下：
+         * 页面类名
+         * 页面ID类名
+         * 页面ID据长度
+         * 页面ID数据
+         * 页面数据长度
+         * 页面数据
+         */
+        // 获取页面id
         PageId pid = p.getId();
-        int[] pageInfo = pid.serialize();
-
-        //page data is:
-        // page class name
-        // id class name
-        // id class bytes
-        // id class data
-        // page class bytes
-        // page class data
-
+        // 获取页面类名
         String pageClassName = p.getClass().getName();
+        // 获取页面ID类名
         String idClassName = pid.getClass().getName();
+        // 获取页面ID数据
+        int[] pageInfo = pid.serialize();
+        // 获取页面数据
+        byte[] pageData = p.getPageData();
 
+        // 写入数据
+        // TODO:写入类名是调用的writeUTF()方法
         raf.writeUTF(pageClassName);
         raf.writeUTF(idClassName);
-
         raf.writeInt(pageInfo.length);
         for (int j : pageInfo) {
             raf.writeInt(j);
         }
-        byte[] pageData = p.getPageData();
         raf.writeInt(pageData.length);
         raf.write(pageData);
-        //        Debug.log ("WROTE PAGE DATA, CLASS = " + pageClassName + ", table = " +  pid.getTableId() + ", page = " + pid.pageno());
+        Debug.log("WROTE PAGE DATA, CLASS = " + pageClassName + ", table = " + pid.getTableId() + ", page = " + pid.getPageNumber());
     }
 
+    /**
+     * 从日志文件中读取页面数据
+     *
+     * @param raf 日志文件对应的随机访问文件
+     * @return 读取的页面
+     */
     Page readPageData(RandomAccessFile raf) throws IOException {
+        /**
+         * 读取的页面数据格式如下：
+         * 页面类名
+         * 页面ID类名
+         * 页面ID据长度
+         * 页面ID数据
+         * 页面数据长度
+         * 页面数据
+         */
         PageId pid;
         Page newPage = null;
 
+        // TODO:读取类名是调用的readUTF()方法
         String pageClassName = raf.readUTF();
         String idClassName = raf.readUTF();
 
@@ -262,10 +310,10 @@ public class LogFile {
             Constructor<?>[] idConsts = idClass.getDeclaredConstructors();
             int numIdArgs = raf.readInt();
             Object[] idArgs = new Object[numIdArgs];
-            for (int i = 0; i<numIdArgs;i++) {
+            for (int i = 0; i < numIdArgs; i++) {
                 idArgs[i] = raf.readInt();
             }
-            pid = (PageId)idConsts[0].newInstance(idArgs);
+            pid = (PageId) idConsts[0].newInstance(idArgs);
 
             Constructor<?>[] pageConsts = pageClass.getDeclaredConstructors();
             int pageSize = raf.readInt();
@@ -277,10 +325,11 @@ public class LogFile {
             pageArgs[0] = pid;
             pageArgs[1] = pageData;
 
-            newPage = (Page)pageConsts[0].newInstance(pageArgs);
+            newPage = (Page) pageConsts[0].newInstance(pageArgs);
 
-            //            Debug.log("READ PAGE OF TYPE " + pageClassName + ", table = " + newPage.getId().getTableId() + ", page = " + newPage.getId().pageno());
-        } catch (ClassNotFoundException | InvocationTargetException | IllegalAccessException | InstantiationException e){
+            Debug.log("READ PAGE OF TYPE " + pageClassName + ", table = " + newPage.getId().getTableId() + ", page = " + newPage.getId().getPageNumber());
+        } catch (ClassNotFoundException | InvocationTargetException | IllegalAccessException |
+                 InstantiationException e) {
             e.printStackTrace();
             throw new IOException();
         }
@@ -288,33 +337,37 @@ public class LogFile {
 
     }
 
-    /** Write a BEGIN record for the specified transaction
-        @param tid The transaction that is beginning
-
-    */
-    public synchronized  void logXactionBegin(TransactionId tid)
-        throws IOException {
+    /**
+     * 为指定的事务写入BEGIN记录
+     *
+     * @param tid 正在开始的事务
+     */
+    public synchronized void logXactionBegin(TransactionId tid) throws IOException {
         Debug.log("BEGIN");
-        if(tidToFirstLogRecord.get(tid.getId()) != null){
+        if (tidToFirstLogRecord.get(tid.getId()) != null) {
             System.err.print("logXactionBegin: already began this tid\n");
             throw new IOException("double logXactionBegin()");
         }
+        // 日志记录数加一
         preAppend();
+        // 写入BEGIN记录
         raf.writeInt(BEGIN_RECORD);
         raf.writeLong(tid.getId());
         raf.writeLong(currentOffset);
         tidToFirstLogRecord.put(tid.getId(), currentOffset);
         currentOffset = raf.getFilePointer();
-
         Debug.log("BEGIN OFFSET = " + currentOffset);
     }
 
-    /** Checkpoint the log and write a checkpoint record. */
+    /**
+     * 对日志进行检查点并写入检查点记录。
+     */
     public void logCheckpoint() throws IOException {
-        //make sure we have buffer pool lock before proceeding
+        // 确保在继续之前获取缓冲池锁
         synchronized (Database.getBufferPool()) {
             synchronized (this) {
-                //Debug.log("CHECKPOINT, offset = " + raf.getFilePointer());
+                Debug.log("CHECKPOINT, offset = " + raf.getFilePointer());
+                // 日志记录数加一
                 preAppend();
                 long startCpOffset, endCpOffset;
                 Set<Long> keys = tidToFirstLogRecord.keySet();
@@ -322,55 +375,83 @@ public class LogFile {
                 force();
                 Database.getBufferPool().flushAllPages();
                 startCpOffset = raf.getFilePointer();
+                // 写入检查点记录
                 raf.writeInt(CHECKPOINT_RECORD);
-                raf.writeLong(-1); //no tid , but leave space for convenience
-
-                //write list of outstanding transactions
+                // 没有事务ID，则写入-1
+                raf.writeLong(-1);
+                // 写入未完成事务的列表
+                // 写入未完成事务的个数
                 raf.writeInt(keys.size());
+                // 写入未完成事务的tid和其对应第一条日志记录的偏移量
                 while (els.hasNext()) {
                     Long key = els.next();
                     Debug.log("WRITING CHECKPOINT TRANSACTION ID: " + key);
                     raf.writeLong(key);
-                    //Debug.log("WRITING CHECKPOINT TRANSACTION OFFSET: " + tidToFirstLogRecord.get(key));
+                    Debug.log("WRITING CHECKPOINT TRANSACTION OFFSET: " + tidToFirstLogRecord.get(key));
                     raf.writeLong(tidToFirstLogRecord.get(key));
                 }
 
-                //once the CP is written, make sure the CP location at the
-                // beginning of the log file is updated
+                // 一旦写入检查点，确保更新日志文件开头的检查点位置
                 endCpOffset = raf.getFilePointer();
                 raf.seek(0);
                 raf.writeLong(startCpOffset);
                 raf.seek(endCpOffset);
                 raf.writeLong(currentOffset);
                 currentOffset = raf.getFilePointer();
-                //Debug.log("CP OFFSET = " + currentOffset);
+                Debug.log("CP OFFSET = " + currentOffset);
             }
         }
 
         logTruncate();
     }
 
-    /** Truncate any unneeded portion of the log to reduce its space
-        consumption */
+    /**
+     * 截断日志文件，删除不再需要的旧日志记录，以减少日志文件的大小。
+     * <p>
+     * TODO:
+     *  1.首先确定可以安全截断的位置（minLogRecord）：
+     *      读取检查点位置（cpLoc）
+     *      如果存在检查点，读取所有未完成事务的第一条日志记录位置
+     *      找出所有这些位置中的最小值，作为截断点
+     *  2.创建一个新的临时日志文件，将截断点之后的所有日志记录复制到新文件中：
+     *      调整所有日志记录中的偏移量引用
+     *      根据记录类型（更新、检查点、开始事务等）正确处理不同类型的记录
+     *  3.替换原始日志文件：
+     *      关闭原始文件
+     *      删除原始文件
+     *      将新文件重命名为原始文件名
+     *      重新打开文件并定位到文件末尾
+     */
     public synchronized void logTruncate() throws IOException {
+        // 日志记录数加一
         preAppend();
+        // 获取检查点位置
         raf.seek(0);
         long cpLoc = raf.readLong();
-
+        // 首先确定可以安全截断的位置
         long minLogRecord = cpLoc;
 
+        // 如果存在检查点，读取所有未完成事务的第一条日志记录位置，找出所有这些位置中的最小值，作为截断点
         if (cpLoc != -1L) {
             raf.seek(cpLoc);
+            /**
+             * 检查点记录格式如下：
+             * 检查点记录类型(CHECKPOINT_RECORD)
+             * 事务id(-1)
+             * 未完成事务的个数
+             * [未完成事务的tid, 未完成事务对应第一条日志记录的偏移量 ...]
+             *
+             * @see {@link #logCheckpoint()}
+             */
             int cpType = raf.readInt();
             @SuppressWarnings("unused")
             long cpTid = raf.readLong();
-
             if (cpType != CHECKPOINT_RECORD) {
                 throw new RuntimeException("Checkpoint pointer does not point to checkpoint record");
             }
-
+            // 读取未完成事务的个数
             int numOutstanding = raf.readInt();
-
+            // 读取未完成事务的tid和其对应第一条日志记录的偏移量
             for (int i = 0; i < numOutstanding; i++) {
                 @SuppressWarnings("unused")
                 long tid = raf.readLong();
@@ -381,15 +462,16 @@ public class LogFile {
             }
         }
 
-        // we can truncate everything before minLogRecord
-        File newFile = new File("logtmp" + System.currentTimeMillis());
+        // 通过上述操作，我们可以截断minLogRecord之前的所有内容
+        // 创建一个新的临时日志文件，将截断点之后的所有日志记录复制到新文件中
+        File newFile = new File("log.tmp");
+        newFile.deleteOnExit();
         RandomAccessFile logNew = new RandomAccessFile(newFile, "rw");
         logNew.seek(0);
+        // 因为要将旧的检查点以后的内容写入到新文件中，则需要计算偏移量，再进行写相关内容
         logNew.writeLong((cpLoc - minLogRecord) + LONG_SIZE);
-
         raf.seek(minLogRecord);
-
-        //have to rewrite log records since offsets are different after truncation
+        // 因为截断后偏移量不同，重写日志记录
         while (true) {
             try {
                 int type = raf.readInt();
@@ -402,32 +484,31 @@ public class LogFile {
                 logNew.writeLong(record_tid);
 
                 switch (type) {
-                case UPDATE_RECORD:
-                    Page before = readPageData(raf);
-                    Page after = readPageData(raf);
+                    case UPDATE_RECORD:
+                        Page before = readPageData(raf);
+                        Page after = readPageData(raf);
 
-                    writePageData(logNew, before);
-                    writePageData(logNew, after);
-                    break;
-                case CHECKPOINT_RECORD:
-                    int numXactions = raf.readInt();
-                    logNew.writeInt(numXactions);
-                    while (numXactions-- > 0) {
-                        long xid = raf.readLong();
-                        long xoffset = raf.readLong();
-                        logNew.writeLong(xid);
-                        logNew.writeLong((xoffset - minLogRecord) + LONG_SIZE);
-                    }
-                    break;
-                case BEGIN_RECORD:
-                    tidToFirstLogRecord.put(record_tid,newStart);
-                    break;
+                        writePageData(logNew, before);
+                        writePageData(logNew, after);
+                        break;
+                    case CHECKPOINT_RECORD:
+                        int numXactions = raf.readInt();
+                        logNew.writeInt(numXactions);
+                        while (numXactions-- > 0) {
+                            long xid = raf.readLong();
+                            long xoffset = raf.readLong();
+                            logNew.writeLong(xid);
+                            logNew.writeLong((xoffset - minLogRecord) + LONG_SIZE);
+                        }
+                        break;
+                    case BEGIN_RECORD:
+                        tidToFirstLogRecord.put(record_tid, newStart);
+                        break;
                 }
 
-                //all xactions finish with a pointer
+                // 写入日志记录的偏移量
                 logNew.writeLong(newStart);
                 raf.readLong();
-
             } catch (EOFException e) {
                 break;
             }
@@ -443,34 +524,69 @@ public class LogFile {
         newFile.delete();
 
         currentOffset = raf.getFilePointer();
-        //print();
+//        print();
     }
 
-    /** Rollback the specified transaction, setting the state of any
-        of pages it updated to their pre-updated state.  To preserve
-        transaction semantics, this should not be called on
-        transactions that have already committed (though this may not
-        be enforced by this method.)
-
-        @param tid The transaction to rollback
-    */
-    public void rollback(TransactionId tid)
-        throws NoSuchElementException, IOException {
+    /**
+     * 回滚指定的事务，将其更新的任何页面的状态设置为更新前的状态。
+     * 为了保持事务语义，不应对已经提交的事务调用此方法（尽管此方法可能不会强制执行此规则）。
+     *
+     * @param tid 要回滚的事务
+     */
+    public void rollback(TransactionId tid) throws NoSuchElementException, IOException {
         synchronized (Database.getBufferPool()) {
-            synchronized(this) {
+            synchronized (this) {
+                // 日志记录数加一
                 preAppend();
-                // some code goes here
+                // 将文件指针移动到事务开始的位置
+                raf.seek(tidToFirstLogRecord.get(tid.getId()));
+                // 需要回滚的页
+                Set<PageId> rollbackPage = new HashSet<>();
+                while (true){
+                    try {
+                        // 读取日志类型和事务id
+                        int logType = raf.readInt();
+                        long logTid = raf.readLong();
+                        // 根据日志类型分别处理
+                        switch (logType){
+                            // 除了update类型的日志，其他日志都需要跳过
+                            // 跳过检查点类型的记录
+                            case CHECKPOINT_RECORD:
+                                int keySize = raf.readInt();
+                                while (keySize-- > 0) {
+                                    raf.readLong();
+                                    raf.readLong();
+                                }
+                                break;
+                            // 处理update类型的记录
+                            case UPDATE_RECORD:
+                                Page beforeImg = readPageData(raf);
+                                Page afterImg = readPageData(raf);
+                                // 每次回滚对应页只能回滚上一次版本，因此一个页中的多次修改记录也只能rollback一次
+                                if(logTid == tid.getId() && !rollbackPage.contains(beforeImg.getId())){
+                                    rollbackPage.add(beforeImg.getId());
+                                    DbFile file = Database.getCatalog().getDatabaseFile(beforeImg.getId().getTableId());
+                                    file.writePage(beforeImg);
+                                    Database.getBufferPool().discardPage(afterImg.getId());
+                                }
+                        }
+                        // 跳过偏移量offset
+                        raf.readLong();
+                    }catch (EOFException e){
+                        break;
+                    }
+                }
             }
         }
     }
 
-    /** Shutdown the logging system, writing out whatever state
-        is necessary so that start up can happen quickly (without
-        extensive recovery.)
-    */
+    /**
+     * 关闭日志系统，写出任何必要的状态，以便启动可以快速进行（无需进行大量恢复）。
+     */
     public synchronized void shutdown() {
         try {
-            logCheckpoint();  //simple way to shutdown is to write a checkpoint record
+            // 关闭系统的简单方法是写入一个检查点记录
+            logCheckpoint();
             raf.close();
         } catch (IOException e) {
             System.out.println("ERROR SHUTTING DOWN -- IGNORING.");
@@ -478,20 +594,21 @@ public class LogFile {
         }
     }
 
-    /** Recover the database system by ensuring that the updates of
-        committed transactions are installed and that the
-        updates of uncommitted transactions are not installed.
-    */
+    /**
+     * 通过确保已提交事务的更新被安装且未提交事务的更新不被安装来恢复数据库系统。
+     */
     public void recover() throws IOException {
         synchronized (Database.getBufferPool()) {
             synchronized (this) {
                 recoveryUndecided = false;
                 // some code goes here
             }
-         }
+        }
     }
 
-    /** Print out a human readable represenation of the log */
+    /**
+     * 打印出日志的人类可读表示形式
+     */
     public void print() throws IOException {
         long curOffset = raf.getFilePointer();
 
@@ -508,53 +625,53 @@ public class LogFile {
                 System.out.println((raf.getFilePointer() - LONG_SIZE) + ": TID " + cpTid);
 
                 switch (cpType) {
-                case BEGIN_RECORD:
-                    System.out.println(" (BEGIN)");
-                    System.out.println(raf.getFilePointer() + ": RECORD START OFFSET: " + raf.readLong());
-                    break;
-                case ABORT_RECORD:
-                    System.out.println(" (ABORT)");
-                    System.out.println(raf.getFilePointer() + ": RECORD START OFFSET: " + raf.readLong());
-                    break;
-                case COMMIT_RECORD:
-                    System.out.println(" (COMMIT)");
-                    System.out.println(raf.getFilePointer() + ": RECORD START OFFSET: " + raf.readLong());
-                    break;
+                    case BEGIN_RECORD:
+                        System.out.println(" (BEGIN)");
+                        System.out.println(raf.getFilePointer() + ": RECORD START OFFSET: " + raf.readLong());
+                        break;
+                    case ABORT_RECORD:
+                        System.out.println(" (ABORT)");
+                        System.out.println(raf.getFilePointer() + ": RECORD START OFFSET: " + raf.readLong());
+                        break;
+                    case COMMIT_RECORD:
+                        System.out.println(" (COMMIT)");
+                        System.out.println(raf.getFilePointer() + ": RECORD START OFFSET: " + raf.readLong());
+                        break;
 
-                case CHECKPOINT_RECORD:
-                    System.out.println(" (CHECKPOINT)");
-                    int numTransactions = raf.readInt();
-                    System.out.println((raf.getFilePointer() - INT_SIZE) + ": NUMBER OF OUTSTANDING RECORDS: " + numTransactions);
+                    case CHECKPOINT_RECORD:
+                        System.out.println(" (CHECKPOINT)");
+                        int numTransactions = raf.readInt();
+                        System.out.println((raf.getFilePointer() - INT_SIZE) + ": NUMBER OF OUTSTANDING RECORDS: " + numTransactions);
 
-                    while (numTransactions-- > 0) {
-                        long tid = raf.readLong();
-                        long firstRecord = raf.readLong();
-                        System.out.println((raf.getFilePointer() - (LONG_SIZE + LONG_SIZE)) + ": TID: " + tid);
-                        System.out.println((raf.getFilePointer() - LONG_SIZE) + ": FIRST LOG RECORD: " + firstRecord);
-                    }
-                    System.out.println(raf.getFilePointer() + ": RECORD START OFFSET: " + raf.readLong());
+                        while (numTransactions-- > 0) {
+                            long tid = raf.readLong();
+                            long firstRecord = raf.readLong();
+                            System.out.println((raf.getFilePointer() - (LONG_SIZE + LONG_SIZE)) + ": TID: " + tid);
+                            System.out.println((raf.getFilePointer() - LONG_SIZE) + ": FIRST LOG RECORD: " + firstRecord);
+                        }
+                        System.out.println(raf.getFilePointer() + ": RECORD START OFFSET: " + raf.readLong());
 
-                    break;
-                case UPDATE_RECORD:
-                    System.out.println(" (UPDATE)");
+                        break;
+                    case UPDATE_RECORD:
+                        System.out.println(" (UPDATE)");
 
-                    long start = raf.getFilePointer();
-                    Page before = readPageData(raf);
+                        long start = raf.getFilePointer();
+                        Page before = readPageData(raf);
 
-                    long middle = raf.getFilePointer();
-                    Page after = readPageData(raf);
+                        long middle = raf.getFilePointer();
+                        Page after = readPageData(raf);
 
-                    System.out.println(start + ": before image table id " + before.getId().getTableId());
-                    System.out.println((start + INT_SIZE) + ": before image page number " + before.getId().getPageNumber());
-                    System.out.println((start + INT_SIZE) + " TO " + (middle - INT_SIZE) + ": page data");
+                        System.out.println(start + ": before image table id " + before.getId().getTableId());
+                        System.out.println((start + INT_SIZE) + ": before image page number " + before.getId().getPageNumber());
+                        System.out.println((start + INT_SIZE) + " TO " + (middle - INT_SIZE) + ": page data");
 
-                    System.out.println(middle + ": after image table id " + after.getId().getTableId());
-                    System.out.println((middle + INT_SIZE) + ": after image page number " + after.getId().getPageNumber());
-                    System.out.println((middle + INT_SIZE) + " TO " + (raf.getFilePointer()) + ": page data");
+                        System.out.println(middle + ": after image table id " + after.getId().getTableId());
+                        System.out.println((middle + INT_SIZE) + ": after image page number " + after.getId().getPageNumber());
+                        System.out.println((middle + INT_SIZE) + " TO " + (raf.getFilePointer()) + ": page data");
 
-                    System.out.println(raf.getFilePointer() + ": RECORD START OFFSET: " + raf.readLong());
+                        System.out.println(raf.getFilePointer() + ": RECORD START OFFSET: " + raf.readLong());
 
-                    break;
+                        break;
                 }
 
             } catch (EOFException e) {
@@ -567,7 +684,8 @@ public class LogFile {
         raf.seek(curOffset);
     }
 
-    public  synchronized void force() throws IOException {
+    public synchronized void force() throws IOException {
+        // TODO:force(true)强制将此通道文件的任何更新写入包含该文件的存储设备
         raf.getChannel().force(true);
     }
 

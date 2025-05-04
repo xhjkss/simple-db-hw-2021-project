@@ -34,7 +34,7 @@ public class BufferPool {
      * TODO:
      *  因为有些测试将页面标记为脏，但没有使用事务模块进行提交事务，导致脏页面不能刷新到磁盘，使缓存池页面爆满，全是脏页，不能进行页面置换，所以这里将缓存池默认页数提高
      *  涉及到的测试方法是{@link simpledb.BTreeFileInsertTest#testSplitInternalPages()}
-     *
+     * <p>
      * todo:等研究完日志模块再将缓存池默认页数调会原样，然后在日志模块中写入相关页面信息，将未提交事务涉及的脏页刷新到磁盘中
      */
     public static final int DEFAULT_PAGES = 1000;
@@ -301,6 +301,14 @@ public class BufferPool {
     private synchronized void flushPage(PageId pid) {
         Page page = pageReplacementStrategy.getPage(pid);
         if (page.isDirty() != null) {
+            // 记录日志
+            try {
+                Database.getLogFile().logWrite(page.isDirty(), page.getBeforeImage(), page);
+                Database.getLogFile().force();
+            } catch (IOException e) {
+                throw new RuntimeException(e);
+            }
+            // 获取数据库文件
             DbFile dbFile = Database.getCatalog().getDatabaseFile(pid.getTableId());
             try {
                 dbFile.writePage(page);
@@ -330,6 +338,27 @@ public class BufferPool {
 
     /**
      * 放弃缓冲池中的页面，将页面刷新到磁盘，以确保在磁盘上更新脏页。
+     * <p>
+     * TODO:根据lab4文档2.6小节Implementing NO STEAL的要求，我们不能驱逐被未提交事务的脏页，需要通过{@link simpledb.systemtest.TransactionTest#testAllDirtyFails()}测试
+     * <p>
+     * 待定:
+     *  todo:现在lab6有日志模块，可以进行回滚，我们可以驱逐未提交的脏页，即磁盘上可以存在uncommitted数据。如果需要回滚，则回滚到未提交前的状态即可。但可能通过不了相关测试，比如{@link simpledb.systemtest.TransactionTest#testAllDirtyFails()}
+     * <p>
+     * TODO:
+     *  在数据库中会常见steal和force这两个单词，详解如下:
+     *  1.steal/no-steal策略:
+     *      steal/no-steal主要决定了磁盘上是否会包含uncommitted的数据。
+     *      如果是steal策略，那么此时磁盘上就可能包含uncommitted的数据，因此系统需要记录undo log，以防事务abort时进行回滚（roll-back）。
+     *      如果是no steal策略，就表示磁盘上不会存在uncommitted数据，因此无需回滚操作，也就无需记录undo log。
+     *  2.force/no-force策略:
+     *      force/no-force主要决定了磁盘上是否会不包含已经committed的数据。。
+     *      force策略表示事务在committed之后必须将所有更新立刻持久化到磁盘，这样会导致磁盘发生很多小的写操作（更可能是随机写）。
+     *      no-force表示事务在committed之后可以不立即持久化到磁盘，这样可以缓存很多的更新批量持久化到磁盘，这样可以降低磁盘操作次数（提升顺序写），但是如果committed之后发生crash，那么此时已经committed的事务数据将会丢失（因为还没有持久化到磁盘），因此系统需要记录redo log，在系统重启时候进行前滚（roll-forward）操作。
+     *  3.现状
+     *      现在DBMS常用的是steal/no-force策略，因此一般都需要记录redo log和undo log。
+     *      这样可以获得较快的运行时性能，代价就是在数据库恢复（recovery）的时候需要做很多的事情，增大了系统重启的时间。
+     * <p>
+     * 参考链接:https://blog.csdn.net/Singularinty/article/details/80747290
      *
      * @throws DbException
      */
@@ -438,7 +467,12 @@ public class BufferPool {
         }
 
         /**
-         * 逐出页面，TODO:根据lab4文档2.6小节Implementing NO STEAL需求，我们不能驱逐被一个未提交事务持有锁的脏页
+         * 逐出页面
+         * <p>
+         * TODO:根据lab4文档2.6小节Implementing NO STEAL的要求，我们不能驱逐被未提交事务的脏页，需要通过{@link simpledb.systemtest.TransactionTest#testAllDirtyFails()}测试
+         * <p>
+         * 待定:
+         * todo:现在lab6有日志模块，可以进行回滚，我们可以驱逐未提交的脏页，即磁盘上可以存在uncommitted数据。如果需要回滚，则回滚到未提交前的状态即可。但可能通过不了相关测试，比如{@link simpledb.systemtest.TransactionTest#testAllDirtyFails()}
          */
         public abstract Page evictPage() throws DbException;
 
@@ -502,7 +536,6 @@ public class BufferPool {
             }
         }
 
-        // TODO:根据lab4文档2.6小节Implementing NO STEAL需求，我们不能驱逐被一个未提交事务持有锁的脏页(之前理解有误，编码实现有误，另一个意思就是我们可以驱逐被锁住的干净页面)
         @Override
         public Page evictPage() throws DbException {
             if (pageQueue.isEmpty()) {
