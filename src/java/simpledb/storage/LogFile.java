@@ -373,6 +373,7 @@ public class LogFile {
                 Set<Long> keys = tidToFirstLogRecord.keySet();
                 Iterator<Long> els = keys.iterator();
                 force();
+                // 强制将所有页面写入磁盘
                 Database.getBufferPool().flushAllPages();
                 startCpOffset = raf.getFilePointer();
                 // 写入检查点记录
@@ -466,48 +467,61 @@ public class LogFile {
         // 创建一个新的临时日志文件，将截断点之后的所有日志记录复制到新文件中
         File newFile = new File("log.tmp");
         newFile.deleteOnExit();
-        RandomAccessFile logNew = new RandomAccessFile(newFile, "rw");
-        logNew.seek(0);
+        RandomAccessFile newLog = new RandomAccessFile(newFile, "rw");
+        newLog.seek(0);
         // 因为要将旧的检查点以后的内容写入到新文件中，则需要计算偏移量，再进行写相关内容
-        logNew.writeLong((cpLoc - minLogRecord) + LONG_SIZE);
+        newLog.writeLong((cpLoc - minLogRecord) + LONG_SIZE);
         raf.seek(minLogRecord);
         // 因为截断后偏移量不同，重写日志记录
         while (true) {
             try {
-                int type = raf.readInt();
-                long record_tid = raf.readLong();
-                long newStart = logNew.getFilePointer();
+                // 读取日志类型和事务id
+                int logType = raf.readInt();
+                long logTid = raf.readLong();
+                // 计算新日志记录的偏移量
+                long newLogStart = newLog.getFilePointer();
 
-                Debug.log("NEW START = " + newStart);
+                Debug.log("NEW START = " + newLogStart);
 
-                logNew.writeInt(type);
-                logNew.writeLong(record_tid);
-
-                switch (type) {
+                // 写入日志类型和事务id
+                newLog.writeInt(logType);
+                newLog.writeLong(logTid);
+                switch (logType) {
+                    // 处理更新记录
                     case UPDATE_RECORD:
+                        // 读取前镜像和后镜像
                         Page before = readPageData(raf);
                         Page after = readPageData(raf);
-
-                        writePageData(logNew, before);
-                        writePageData(logNew, after);
+                        // 写入页面数据
+                        writePageData(newLog, before);
+                        writePageData(newLog, after);
                         break;
+                    // 处理检查点记录
                     case CHECKPOINT_RECORD:
+                        // 在老日志中读取未完成事务的个数
                         int numXactions = raf.readInt();
-                        logNew.writeInt(numXactions);
+                        // 在新日志中写入未完成事务的个数
+                        newLog.writeInt(numXactions);
                         while (numXactions-- > 0) {
-                            long xid = raf.readLong();
-                            long xoffset = raf.readLong();
-                            logNew.writeLong(xid);
-                            logNew.writeLong((xoffset - minLogRecord) + LONG_SIZE);
+                            // 在老日志读取未完成事务的tid和其对应第一条日志记录的偏移量
+                            long tid = raf.readLong();
+                            long offset = raf.readLong();
+                            // 在新日志中写入未完成事务的tid和其对应第一条日志记录的偏移量
+                            newLog.writeLong(tid);
+                            newLog.writeLong((offset - minLogRecord) + LONG_SIZE);
                         }
                         break;
+                    // 对应BEGIN_RECORD日志，在此之前已经写入了日志类型和事务id，现在需要维护事务与其第一条日志的映射关系
                     case BEGIN_RECORD:
-                        tidToFirstLogRecord.put(record_tid, newStart);
+                        tidToFirstLogRecord.put(logTid, newLogStart);
+                        break;
+                    // 对应ABORT_RECORD日志，在此之前已经写入了日志类型和事务id，因为这种日志只是一个标志，没有任何数据，所以在此无需进一步处理
+                    case ABORT_RECORD:
                         break;
                 }
 
                 // 写入日志记录的偏移量
-                logNew.writeLong(newStart);
+                newLog.writeLong(newLogStart);
                 raf.readLong();
             } catch (EOFException e) {
                 break;
@@ -542,13 +556,13 @@ public class LogFile {
                 raf.seek(tidToFirstLogRecord.get(tid.getId()));
                 // 需要回滚的页
                 Set<PageId> rollbackPage = new HashSet<>();
-                while (true){
+                while (true) {
                     try {
                         // 读取日志类型和事务id
                         int logType = raf.readInt();
                         long logTid = raf.readLong();
                         // 根据日志类型分别处理
-                        switch (logType){
+                        switch (logType) {
                             // 除了update类型的日志，其他日志都需要跳过
                             // 跳过检查点类型的记录
                             case CHECKPOINT_RECORD:
@@ -563,7 +577,7 @@ public class LogFile {
                                 Page beforeImg = readPageData(raf);
                                 Page afterImg = readPageData(raf);
                                 // 每次回滚对应页只能回滚上一次版本，因此一个页中的多次修改记录也只能rollback一次
-                                if(logTid == tid.getId() && !rollbackPage.contains(beforeImg.getId())){
+                                if (logTid == tid.getId() && !rollbackPage.contains(beforeImg.getId())) {
                                     rollbackPage.add(beforeImg.getId());
                                     DbFile file = Database.getCatalog().getDatabaseFile(beforeImg.getId().getTableId());
                                     file.writePage(beforeImg);
@@ -572,12 +586,14 @@ public class LogFile {
                         }
                         // 跳过偏移量offset
                         raf.readLong();
-                    }catch (EOFException e){
+                    } catch (EOFException e) {
                         break;
                     }
                 }
             }
         }
+        // 最后删除map中的记录
+        tidToFirstLogRecord.remove(tid.getId());
     }
 
     /**
@@ -596,13 +612,144 @@ public class LogFile {
 
     /**
      * 通过确保已提交事务的更新被安装且未提交事务的更新不被安装来恢复数据库系统。
+     * <p>
+     * TODO:
+     *  人话如下:
+     *      1.已提交事务的更新写入了日志记录，但未写入对应数据库磁盘文件，需要进行redo操作
+     *      2.未提交事务的更新写入了日志记录，且写入了对应数据库磁盘文件，需要进行undo操作
      */
     public void recover() throws IOException {
         synchronized (Database.getBufferPool()) {
             synchronized (this) {
                 recoveryUndecided = false;
-                // some code goes here
+                raf = new RandomAccessFile(logFile, "rw");
+                // 计算日志记录中的恢复点
+                long recoverOffset = getRecoverOffset();
+                if (recoverOffset != -1L) {
+                    raf.seek(recoverOffset);
+                }
+                // 从日志记录中读取的信息
+                // 对应事务操作过的页面的beforeImages和afterImages
+                Map<Long, List<Page>> beforeImages = new HashMap<>();
+                Map<Long, List<Page>> afterImages = new HashMap<>();
+                // 已提交事务的集合
+                HashSet<Long> committed = new HashSet<>();
+                while (true) {
+                    try {
+                        // 读取日志类型和事务id
+                        int logType = raf.readInt();
+                        long logTid = raf.readLong();
+                        // 根据日志类型分别处理
+                        switch (logType) {
+                            // 跳过开始记录
+                            case BEGIN_RECORD:
+                                break;
+                            // 跳过中止记录，因为中止事务已经回滚
+                            case ABORT_RECORD:
+//                                beforeImages.remove(logTid);
+//                                afterImages.remove(logTid);
+                                break;
+                            // 处理提交记录
+                            case COMMIT_RECORD:
+                                committed.add(logTid);
+                                break;
+                            // 处理检查点记录并跳过
+                            case CHECKPOINT_RECORD:
+                                int keySize = raf.readInt();
+                                while (keySize-- > 0) {
+                                    raf.readLong();
+                                    raf.readLong();
+                                }
+                                break;
+                            // 处理更新记录
+                            case UPDATE_RECORD:
+                                Page beforeImg = readPageData(raf);
+                                Page afterImg = readPageData(raf);
+                                // TODO:一个事务可能同时操作多个页面，也可以多次操作同一个页面，所以存储的页面列表可能是同一页面的不同时期的版本
+                                List<Page> undoList = beforeImages.getOrDefault(logTid, new ArrayList<>());
+                                List<Page> redoList = afterImages.getOrDefault(logTid, new ArrayList<>());
+                                undoList.add(beforeImg);
+                                redoList.add(afterImg);
+                                beforeImages.put(logTid, undoList);
+                                afterImages.put(logTid, redoList);
+                        }
+                        // 略过offset
+                        raf.readLong();
+                    } catch (EOFException e) {
+                        break;
+                    }
+
+                }
+                // 处理未提交的事务利用before进行undo
+                for (long tid : beforeImages.keySet()) {
+                    if (!committed.contains(tid)) {
+                        List<Page> pages = beforeImages.get(tid);
+                        // TODO:顺序处理，因为beforeImages中存储的页面列表可能是同一页面的不同时期的版本，逆序处理可以保证回滚到最早的版本
+                        for (int i = pages.size() - 1; i >= 0; i--) {
+                            Database.getCatalog().getDatabaseFile(pages.get(i).getId().getTableId()).writePage(pages.get(i));
+                        }
+                    }
+                }
+
+                // 处理已提交事务利用after进行redo
+                for (long tid : committed) {
+                    if (afterImages.containsKey(tid)) {
+                        List<Page> pages = afterImages.get(tid);
+                        // TODO:顺序处理，因为afterImages中存储的页面列表可能是同一页面的不同时期的版本，顺序处理可以保证恢复到事务提交时的状态
+                        for (Page redo : pages) {
+                            Database.getCatalog().getDatabaseFile(redo.getId().getTableId()).writePage(redo);
+                        }
+                    }
+                }
             }
+        }
+    }
+
+    /**
+     * 获取日志记录中的恢复点。
+     * <p>
+     * 以日志记录的检查点为起始点，往后寻找最早且正在活跃的事务，该事务对应的offset即为恢复点(偏移量小于Checkpoint)
+     * tidToFirstLogRecord中记录中只有正在活跃的事务，无法找到最早的那一个事务
+     *
+     * @return
+     */
+    public synchronized long getRecoverOffset() {
+        try {
+            raf.seek(0);
+            long checkPoint = raf.readLong();
+            if (checkPoint == -1) {
+                return -1L;
+            } else {
+                /**
+                 * 检查点记录格式如下：
+                 * 检查点记录类型(CHECKPOINT_RECORD)
+                 * 事务id(-1)
+                 * 未完成事务的个数
+                 * [未完成事务的tid, 未完成事务对应第一条日志记录的偏移量 ...]
+                 *
+                 * @see {@link #logCheckpoint()}
+                 */
+                // 移动到检查点,并略过日志头（type,tid信息）
+                raf.seek(checkPoint);
+                // 略过检查点记录类型
+                raf.readInt();
+                // 略过事务id(-1)
+                raf.readLong();
+                // 读取未完成事务的个数
+                int keySize = raf.readInt();
+                long recoverOffset = Long.MAX_VALUE;
+                while (keySize-- > 0) {
+                    // 读取未完成事务的tid和其对应第一条日志记录的偏移量
+                    raf.readLong();
+                    long offset = raf.readLong();
+                    if (offset < recoverOffset) {
+                        recoverOffset = offset;
+                    }
+                }
+                return recoverOffset;
+            }
+        } catch (IOException e) {
+            throw new RuntimeException(e);
         }
     }
 

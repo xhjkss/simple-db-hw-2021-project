@@ -328,9 +328,19 @@ public class BufferPool {
         // 遍历所有页面
         synchronized (pageReplacementStrategy.pid2page) {
             for (PageId pid : pageReplacementStrategy.pid2page.keySet()) {
-                // 刷新页面
-                if (pageReplacementStrategy.getPage(pid).isDirty() == tid) {
-                    flushPage(pid);
+                Page page = pageReplacementStrategy.getPage(pid);
+                if (page.isDirty() == tid) {
+                    // 刷新页面，TODO:这里不能之间调用flushPage(PageId pid)方法，因为还需要设置页面镜像
+                    Page beforeImage = page.getBeforeImage();
+                    try {
+                        Database.getLogFile().logWrite(tid, beforeImage, page);
+                        Database.getLogFile().force();
+                        Database.getCatalog().getDatabaseFile(pid.getTableId()).writePage(page);
+                    }catch (IOException e) {
+                        throw new RuntimeException(e);
+                    }
+                    // TODO:因为事务提交时，该事务涉及的页面就一定是最新版本的，一定不会回滚，则旧版本数据一定没用了，需要重新设置页面镜像。这也防止了非法情况获取对应页面的老版本数据
+                    page.setBeforeImage();
                 }
             }
         }

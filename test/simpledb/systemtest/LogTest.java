@@ -106,9 +106,9 @@ public class LogTest extends SimpleDbTestBase {
         abort(t);
     }
 
-    // simulate crash
-    // restart Database
-    // run log recovery
+    // 模拟崩溃
+    // 重启数据库
+    // 运行日志恢复
     void crash()
             throws IOException {
         Database.reset();
@@ -138,16 +138,15 @@ public class LogTest extends SimpleDbTestBase {
             throws IOException, DbException, TransactionAbortedException {
         setup();
 
-        // *** Test:
-        // check that BufferPool.flushPage() calls LogFile.logWrite().
+        // 测试:
+        // 检查 BufferPool.flushPage() 是否调用了 LogFile.logWrite()。
         doInsert(hf1, 1, 2);
 
         if (Database.getLogFile().getTotalRecords() != 4)
             throw new RuntimeException("LogTest: wrong # of log records; patch failed?");
 
-        // *** Test:
-        // check that BufferPool.transactionComplete(commit=true)
-        // called Page.setBeforeImage().
+        // *** 测试:
+        // 检查 BufferPool.transactionComplete(commit=true)是否调用了 Page.setBeforeImage()。
         Transaction t1 = new Transaction();
         t1.start();
         Page p = Database.getBufferPool().getPage(t1.getId(),
@@ -399,13 +398,13 @@ public class LogTest extends SimpleDbTestBase {
         setup();
         doInsert(hf1, 1, 2);
 
-        // *** Test:
-        // T1 inserts but does not commit
-        // T2 inserts and commits
-        // checkpoint
-        // T3 inserts but does not commit
-        // crash
-        // only T2 data should be there
+        // 测试:
+        // T1 插入但不提交
+        // T2 插入并提交
+        // 检查点
+        // T3 插入但不提交
+        // 崩溃
+        // 只有 T2 的数据应该存在
 
         Transaction t1 = new Transaction();
         t1.start();
@@ -413,7 +412,7 @@ public class LogTest extends SimpleDbTestBase {
         Database.getBufferPool().flushAllPages(); // XXX defeat NO-STEAL-based abort
         insertRow(hf1, t1, 13);
 
-        // T2 commits
+        // T2 提交
         doInsert(hf2, 26, 27);
 
         Database.getLogFile().logCheckpoint();
