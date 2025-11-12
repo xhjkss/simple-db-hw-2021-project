@@ -9,11 +9,13 @@ import simpledb.execution.IndexPredicate;
 import simpledb.execution.Predicate.Op;
 import simpledb.common.DbException;
 import simpledb.common.Debug;
+import simpledb.index.enums.BtreeFileOp;
 import simpledb.storage.*;
 import simpledb.transaction.TransactionAbortedException;
 import simpledb.transaction.TransactionId;
 
 /**
+ * todo:B+树相关加解锁逻辑并未严格按照 CMU 15-445 课程实现，还是存在一些问题，待完善。
  * BTreeFile 是 DbFile 的一个实现，用于存储 B+ 树。
  * 具体来说，它存储了一个指向根页面的指针，一组内部页面，以及一组叶子页面，这些页面按顺序存储了一组元组。
  * BTreeFile 与 BTreeLeafPage、BTreeInternalPage 和 BTreeRootPtrPage 密切协作。
@@ -164,6 +166,7 @@ public class BTreeFile implements DbFile {
     }
 
     /**
+     * TODO:官方方法
      * 递归函数，用于查找并锁定 B+ 树中对应于可能包含键字段 f 的最左叶子页面。
      * 它以 READ_ONLY 权限锁定通向叶子节点路径上的所有内部节点，并以 perm 权限锁定叶子节点。
      * <p>
@@ -181,7 +184,7 @@ public class BTreeFile implements DbFile {
             case BTreePageId.LEAF:
                 return (BTreeLeafPage) getPage(tid, dirtypages, pid, perm);
             case BTreePageId.INTERNAL:
-                BTreeInternalPage page = (BTreeInternalPage) getPage(tid, dirtypages, pid, perm);
+                BTreeInternalPage page = (BTreeInternalPage) getPage(tid, dirtypages, pid, Permissions.READ_ONLY);
                 Iterator<BTreeEntry> iter = page.iterator();
                 if (iter == null || !iter.hasNext())
                     throw new DbException("No that Entry!");
@@ -210,6 +213,7 @@ public class BTreeFile implements DbFile {
     }
 
     /**
+     * TODO:官方方法
      * 查找叶子页面的便捷方法，用于没有 dirtypages HashMap 的情况。
      * 被 BTreeFile 迭代器使用。
      *
@@ -221,6 +225,102 @@ public class BTreeFile implements DbFile {
      */
     BTreeLeafPage findLeafPage(TransactionId tid, BTreePageId pid, Field f) throws DbException, TransactionAbortedException {
         return findLeafPage(tid, new HashMap<>(), pid, Permissions.READ_ONLY, f);
+    }
+
+    /**
+     * TODO:自己改造的方法
+     * 递归函数，用于查找并锁定 B+ 树中对应于可能包含键字段 f 的最左叶子页面。
+     * 它以 READ_ONLY 权限锁定通向叶子节点路径上的所有内部节点，并以 perm 权限锁定叶子节点。
+     * <p>
+     * 如果 f 为空，它会查找最左边的叶子页面 -- 用于迭代器
+     *
+     * @param tid        - 事务id
+     * @param dirtypages - 应该用所有新的脏页更新的脏页列表
+     * @param pid        - 当前正在搜索的页面
+     * @param perm       - 用于锁定叶子页面的权限
+     * @param f          - 要搜索的字段
+     * @param parent     - 查找过程中所用的父结点页面
+     * @param op         - 对应的操作
+     * @return 可能包含键字段 f 的最左叶子页面
+     */
+    private BTreeLeafPage findLeafPage(TransactionId tid, Map<PageId, Page> dirtypages, BTreePageId pid, Permissions perm, Field f, Page parent, BtreeFileOp op) throws DbException, TransactionAbortedException {
+        switch (pid.pgcateg()) {
+            case BTreePageId.LEAF:
+                BTreeLeafPage leafPage = (BTreeLeafPage) getPage(tid, dirtypages, pid, perm);
+                if (parent != null) {
+                    switch (op) {
+                        case SEARCH:
+                            Database.getBufferPool().unsafeReleasePage(tid, parent.getId());
+                            break;
+                        case INSERT:
+                            if (leafPage.getNumEmptySlots() >= 0) {
+                                Database.getBufferPool().unsafeReleasePage(tid, parent.getId());
+                            }
+                            break;
+                        case DELETE:
+                            int maxEmptySlots = leafPage.getMaxTuples() - leafPage.getMaxTuples() / 2;
+                            if (leafPage.getNumEmptySlots() <= maxEmptySlots) {
+                                Database.getBufferPool().unsafeReleasePage(tid, parent.getId());
+                            }
+                            break;
+                    }
+                }
+                return leafPage;
+            case BTreePageId.INTERNAL:
+                BTreeInternalPage page = (BTreeInternalPage) getPage(tid, dirtypages, pid, Permissions.READ_ONLY);
+                if (parent != null) {
+                    switch (op) {
+                        case SEARCH:
+                            Database.getBufferPool().unsafeReleasePage(tid, parent.getId());
+                            break;
+                        case INSERT:
+                            Database.getBufferPool().unsafeReleasePage(tid, parent.getId());
+                            break;
+                        case DELETE:
+                            Database.getBufferPool().unsafeReleasePage(tid, parent.getId());
+                            break;
+                    }
+                }
+                Iterator<BTreeEntry> iter = page.iterator();
+                if (iter == null || !iter.hasNext())
+                    throw new DbException("No that Entry!");
+                if (f == null) {
+                    // TODO:寻找最左侧的叶子页面
+                    return findLeafPage(tid, dirtypages, iter.next().getLeftChild(), perm, f, page, op);
+                }
+                BTreeEntry entry = null;
+                while (iter.hasNext()) {
+                    entry = iter.next();
+                    /**
+                     * TODO:
+                     *  疑惑:既然这里的B+树可以存在重复键key，内部结点某个entry左右两侧都可能出现重复键key，为啥这里不用判断左侧页面的是否一定包含key
+                     *  可能的答案:这里的方法是获取可能包含键字段 f 的最左叶子页面，如果该页面没有对应key，我们可以从此处叶子结点继续顺序遍历找到对应的key
+                     */
+                    if (entry.getKey().compare(Op.GREATER_THAN_OR_EQ, f)) {
+                        return findLeafPage(tid, dirtypages, entry.getLeftChild(), perm, f, page, op);
+                    }
+                }
+                return findLeafPage(tid, dirtypages, entry.getRightChild(), perm, f, page, op);
+            case BTreePageId.HEADER:
+            case BTreePageId.ROOT_PTR:
+            default:
+                throw new DbException("not valid page");
+        }
+    }
+
+    /**
+     * TODO:自己改造的方法
+     * 查找叶子页面的便捷方法，用于没有 dirtypages HashMap 的情况。
+     * 被 BTreeFile 迭代器使用。
+     *
+     * @param tid - 事务id
+     * @param pid - 当前正在搜索的页面
+     * @param f   - 要搜索的字段
+     * @return 可能包含键字段 f 的最左叶子页面
+     * @see #findLeafPage(TransactionId, Map, BTreePageId, Permissions, Field)
+     */
+    BTreeLeafPage findLeafPage(TransactionId tid, BTreePageId pid, Field f, Page parent, BtreeFileOp op) throws DbException, TransactionAbortedException {
+        return findLeafPage(tid, new HashMap<>(), pid, Permissions.READ_ONLY, f, parent, op);
     }
 
     /**
@@ -497,7 +597,7 @@ public class BTreeFile implements DbFile {
         }
 
         // 找到并锁定与键字段对应的最左叶子页面，如果没有更多可用的槽位，则分裂叶子页面
-        BTreeLeafPage leafPage = findLeafPage(tid, dirtypages, rootId, Permissions.READ_WRITE, t.getField(keyField));
+        BTreeLeafPage leafPage = findLeafPage(tid, dirtypages, rootId, Permissions.READ_WRITE, t.getField(keyField), null, BtreeFileOp.INSERT);
         if (leafPage.getNumEmptySlots() == 0) {
             leafPage = splitLeafPage(tid, dirtypages, leafPage, t.getField(keyField));
         }
@@ -1157,10 +1257,9 @@ class BTreeFileIterator extends AbstractDbFileIterator {
      * 通过获取第一个叶子页面的迭代器来打开此迭代器
      */
     public void open() throws DbException, TransactionAbortedException {
-        BTreeRootPtrPage rootPtr = (BTreeRootPtrPage) Database.getBufferPool().getPage(
-                tid, BTreeRootPtrPage.getId(f.getId()), Permissions.READ_ONLY);
+        BTreeRootPtrPage rootPtr = (BTreeRootPtrPage) Database.getBufferPool().getPage(tid, BTreeRootPtrPage.getId(f.getId()), Permissions.READ_ONLY);
         BTreePageId root = rootPtr.getRootId();
-        curp = f.findLeafPage(tid, root, null);
+        curp = f.findLeafPage(tid, root, null, null, BtreeFileOp.SEARCH);
         it = curp.iterator();
     }
 
@@ -1179,8 +1278,7 @@ class BTreeFileIterator extends AbstractDbFileIterator {
             if (nextp == null) {
                 curp = null;
             } else {
-                curp = (BTreeLeafPage) Database.getBufferPool().getPage(tid,
-                        nextp, Permissions.READ_ONLY);
+                curp = (BTreeLeafPage) Database.getBufferPool().getPage(tid, nextp, Permissions.READ_ONLY);
                 it = curp.iterator();
                 if (!it.hasNext())
                     it = null;
@@ -1239,14 +1337,12 @@ class BTreeSearchIterator extends AbstractDbFileIterator {
      * 通过获取适用于给定谓词操作的第一个叶子页面的迭代器来打开此迭代器
      */
     public void open() throws DbException, TransactionAbortedException {
-        BTreeRootPtrPage rootPtr = (BTreeRootPtrPage) Database.getBufferPool().getPage(
-                tid, BTreeRootPtrPage.getId(f.getId()), Permissions.READ_ONLY);
+        BTreeRootPtrPage rootPtr = (BTreeRootPtrPage) Database.getBufferPool().getPage(tid, BTreeRootPtrPage.getId(f.getId()), Permissions.READ_ONLY);
         BTreePageId root = rootPtr.getRootId();
-        if (ipred.getOp() == Op.EQUALS || ipred.getOp() == Op.GREATER_THAN
-                || ipred.getOp() == Op.GREATER_THAN_OR_EQ) {
-            curp = f.findLeafPage(tid, root, ipred.getField());
+        if (ipred.getOp() == Op.EQUALS || ipred.getOp() == Op.GREATER_THAN || ipred.getOp() == Op.GREATER_THAN_OR_EQ) {
+            curp = f.findLeafPage(tid, root, ipred.getField(), null, BtreeFileOp.SEARCH);
         } else {
-            curp = f.findLeafPage(tid, root, null);
+            curp = f.findLeafPage(tid, root, null, null, BtreeFileOp.SEARCH);
         }
         it = curp.iterator();
     }
@@ -1257,8 +1353,7 @@ class BTreeSearchIterator extends AbstractDbFileIterator {
      * @return 下一个满足谓词的元组，如果不存在则返回null
      */
     @Override
-    protected Tuple readNext() throws TransactionAbortedException, DbException,
-            NoSuchElementException {
+    protected Tuple readNext() throws TransactionAbortedException, DbException, NoSuchElementException {
         while (it != null) {
 
             while (it.hasNext()) {
@@ -1266,24 +1361,20 @@ class BTreeSearchIterator extends AbstractDbFileIterator {
                 if (t.getField(f.keyField()).compare(ipred.getOp(), ipred.getField())) {
                     return t;
                 } else if (ipred.getOp() == Op.LESS_THAN || ipred.getOp() == Op.LESS_THAN_OR_EQ) {
-                    // if the predicate was not satisfied and the operation is less than, we have
-                    // hit the end
+                    // 如果谓词不满足且操作是小于，我们已经到达了结束点
                     return null;
-                } else if (ipred.getOp() == Op.EQUALS &&
-                        t.getField(f.keyField()).compare(Op.GREATER_THAN, ipred.getField())) {
-                    // if the tuple is now greater than the field passed in and the operation
-                    // is equals, we have reached the end
+                } else if (ipred.getOp() == Op.EQUALS && t.getField(f.keyField()).compare(Op.GREATER_THAN, ipred.getField())) {
+                    // 如果元组现在大于传入的字段且操作是等于，我们已经到达了结束点
                     return null;
                 }
             }
 
             BTreePageId nextp = curp.getRightSiblingId();
-            // if there are no more pages to the right, end the iteration
+            // 如果右侧没有更多页面，结束迭代
             if (nextp == null) {
                 return null;
             } else {
-                curp = (BTreeLeafPage) Database.getBufferPool().getPage(tid,
-                        nextp, Permissions.READ_ONLY);
+                curp = (BTreeLeafPage) Database.getBufferPool().getPage(tid, nextp, Permissions.READ_ONLY);
                 it = curp.iterator();
             }
         }

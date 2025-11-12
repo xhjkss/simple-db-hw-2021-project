@@ -46,16 +46,6 @@ public class BufferPool {
     private static int pageSize = DEFAULT_PAGE_SIZE;
 
     /**
-     * 事务获取不到锁时需要等待，由于实际用的是sleep来体现等待，此处参数是sleep的时间
-     */
-    private static final long SLEEP_INTERVAL = 500L;
-
-    /**
-     * 当事务进行了DEADLOCK_DETECTION_FREQUENCY获取锁，且获取不到锁时，就进行死锁检测
-     */
-    private static final int DEADLOCK_DETECTION_FREQUENCY = 5;
-
-    /**
      * 缓冲池中允许的最大页面数
      */
     public final int numPages;
@@ -109,28 +99,7 @@ public class BufferPool {
      * @throws DbException
      */
     public Page getPage(TransactionId tid, PageId pid, Permissions perm) throws TransactionAbortedException, DbException {
-        boolean locked = false;
-        Integer count = 0;
-        do {
-            locked = lockManager.tryAcquirePageLock(tid, pid, perm);
-            count++;
-            if (!locked) {
-                if (count >= DEADLOCK_DETECTION_FREQUENCY) {
-                    boolean deadlock = lockManager.detectDeadlock(tid);
-                    // 如果检测到死锁，则杀死该线程
-                    if (deadlock) {
-                        lockManager.clearAllPageLock(tid);
-                        throw new TransactionAbortedException();
-                    }
-                }
-                // todo:这里是线程主动休眠，但是会空转cpu，等研究明白就使用juc来实现线程真正阻塞和唤醒
-                try {
-                    Thread.sleep(SLEEP_INTERVAL);
-                } catch (InterruptedException e) {
-                    throw new RuntimeException(e);
-                }
-            }
-        } while (!locked);
+        lockManager.acquire(tid, pid, perm);
 
         // 直接命中
         Page page = pageReplacementStrategy.getPage(pid);
@@ -162,7 +131,7 @@ public class BufferPool {
      * @param pid 要解锁的页面ID
      */
     public void unsafeReleasePage(TransactionId tid, PageId pid) {
-        lockManager.releasePageLock(tid, pid);
+        lockManager.release(tid, pid);
     }
 
     /**
@@ -182,7 +151,7 @@ public class BufferPool {
      * @return
      */
     public boolean holdsLock(TransactionId tid, PageId pid) {
-        return lockManager.holdPageLock(tid, pid);
+        return lockManager.holdsLock(tid, pid);
     }
 
 
@@ -198,7 +167,7 @@ public class BufferPool {
         } else {
             transactionRollback(tid);
         }
-        lockManager.clearAllPageLock(tid);
+        lockManager.releaseAll(tid);
     }
 
     /**
@@ -336,7 +305,7 @@ public class BufferPool {
                         Database.getLogFile().logWrite(tid, beforeImage, page);
                         Database.getLogFile().force();
                         Database.getCatalog().getDatabaseFile(pid.getTableId()).writePage(page);
-                    }catch (IOException e) {
+                    } catch (IOException e) {
                         throw new RuntimeException(e);
                     }
                     // TODO:因为事务提交时，该事务涉及的页面就一定是最新版本的，一定不会回滚，则旧版本数据一定没用了，需要重新设置页面镜像。这也防止了非法情况获取对应页面的老版本数据
@@ -907,7 +876,7 @@ public class BufferPool {
                                 cache.keyTable.remove(node.key);
                                 doublyLinkedList.removeNode(node);
                                 // 特殊处理该缓存策略
-                                if (doublyLinkedList.size == 0 && freq == cache.minFreq) {
+                                if (doublyLinkedList.size == 0 && freq.equals(cache.minFreq)) {
                                     cache.freqTable.remove(freq);
                                     cache.minFreq++;
                                 }
@@ -1115,7 +1084,7 @@ public class BufferPool {
             // 如果当前链表为空，我们需要在哈希表中删除，且更新minFreq
             if (freqTable.get(freq).size == 0) {
                 freqTable.remove(freq);
-                if (minFreq == freq) {
+                if (Objects.equals(minFreq, freq)) {
                     minFreq += 1;
                 }
             }

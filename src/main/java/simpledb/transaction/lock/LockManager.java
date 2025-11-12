@@ -2,445 +2,662 @@ package simpledb.transaction.lock;
 
 import simpledb.common.Permissions;
 import simpledb.storage.PageId;
+import simpledb.transaction.TransactionAbortedException;
 import simpledb.transaction.TransactionId;
 
 import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.*;
+import java.util.concurrent.locks.*;
 
 /**
  * LockManager
  *
  * @author XJks
- * @description 锁管理器，只支持锁粒度为页面级别
- *              todo:等研究明白就实现更细粒度的锁
- *              todo:当前锁管理器的实现依赖了线程主动休眠，但是会空转cpu，等研究明白就使用juc来实现线程真正阻塞和唤醒
+ * @description 锁管理器，支持页面级 S/X 锁，支持锁升级、等待图死锁检测。acquire 可重入（重复获取同一锁不会报错也不计数），release 一次即完全释放该事务在该资源上的锁。
  */
-
 public class LockManager {
-    /**
-     * 辅助类，存储事务获取的页面锁信息(某个事务已经获取到了页面锁)
-     */
-    private class PageLock {
-        private TransactionId transactionId;
-        private Permissions permissions;
-
-        private PageLock(TransactionId transactionId, Permissions permissions) {
-            this.transactionId = transactionId;
-            this.permissions = permissions;
-        }
-
-        public boolean equals(Object o) {
-            if (o == null) {
-                return false;
-            }
-
-            if (this == o) {
-                return true;
-            }
-
-            if (o instanceof PageLock) {
-                PageLock another = (PageLock) o;
-                return this.transactionId.equals(another.transactionId) && this.permissions == another.permissions;
-            }
-
-            return false;
-        }
-    }
 
     /**
-     * 辅助类，存储事务所持有或所等待的页面锁信息(某个事务未获取页面锁)，用于死锁检测
+     * 声明枚举，表示两种锁类型。
+     * 锁类型：共享（S）与独占（X）
      */
-    private class PageLockInfo {
-        private PageId pageId;
-        private Permissions permissions;
-
-        private PageLockInfo(PageId pageId, Permissions permissions) {
-            this.pageId = pageId;
-            this.permissions = permissions;
-        }
-
-        public boolean equals(Object o) {
-            if (o == null) {
-                return false;
-            }
-
-            if (this == o) {
-                return true;
-            }
-
-            if (o instanceof PageLockInfo) {
-                PageLockInfo another = (PageLockInfo) o;
-                return this.pageId.equals(another.pageId) && this.permissions == another.permissions;
-            }
-
-            return false;
-        }
-    }
+    public enum LockType {SHARED, EXCLUSIVE}
 
     /**
-     * 存储事务获取的页面锁信息
+     * 单个资源的锁状态对象，描述一个资源当前的锁状态
      */
-    private Map<PageId, List<PageLock>> pageLockMap;
+    private static final class LockState {
+        /**
+         * 当前资源的锁模式：null/S/X
+         */
+        LockType mode = null;
 
-    /**
-     * 存储事务所持有页面锁信息
-     */
-    private Map<TransactionId, List<PageLockInfo>> holdPageLockMap;
+        /**
+         * 当前持有该资源锁的事务集合（不计次数）
+         */
+        final Set<TransactionId> owners = new HashSet<>();
 
-    /**
-     * 存储事务所等待的页面锁信息
-     */
-    private Map<TransactionId, List<PageLockInfo>> waitPageLockMap;
-
-    public LockManager() {
-        pageLockMap = new ConcurrentHashMap<>();
-        holdPageLockMap = new ConcurrentHashMap<>();
-        waitPageLockMap = new ConcurrentHashMap<>();
-    }
-
-    /**
-     * 尝试获取页面锁
-     * <p>
-     * TODO:操作逻辑如下:
-     *      1.tid获取pid读锁：
-     *          1.1 如果pid没有被锁，tid直接获取读锁
-     *          1.2 如果pid被锁，判断锁的类型，如果全为读锁，tid直接获取读锁。如果存在写锁，tid等待获取读锁，将等待信息加入waitPageLockMap中
-     *          补充:如果pid被某个事务获取了写锁，则pageLockMap对应列表中的锁数量最多为2，即读锁和写锁。当前事务需要进行特判处理
-     *              如果pid被多个事务获取了读锁，如果pageLockMap对应列表中的锁数量大于等于3，则说明pid被多个事务获取了读锁，当前事务可以直接获取读锁
-     *      2.tid获取pid写锁：
-     *          2.1 如果pid没有被锁，tid直接获取写锁
-     *          2.2 如果pid被锁，tid等待获取写锁，将等待信息加入waitPageLockMap中
-     *
-     * @param tid         事务id
-     * @param pid         页面id
-     * @param permissions 锁的类型，读锁/写锁
-     * @return
-     */
-    public boolean tryAcquirePageLock(TransactionId tid, PageId pid, Permissions permissions) {
-        // 双检锁模式初始化对应页面的锁信息列表
-        if (!pageLockMap.containsKey(pid)) {
-            synchronized (pageLockMap) {
-                if (!pageLockMap.containsKey(pid)) {
-                    pageLockMap.put(pid, new ArrayList<>());
-                }
-            }
+        /**
+         * 判断该资源是否被持锁
+         *
+         * @return 若有人持有锁则为 true，否则为 false
+         */
+        boolean isHeld() {
+            // 只要集合非空，即有人持有锁
+            return !owners.isEmpty();
         }
 
-        // 判断holdPageLockMap中是否已经存在锁信息，如果存在则不需要重复添加
-        List<PageLockInfo> pageLockInfos = holdPageLockMap.get(tid);
-        PageLockInfo pageLockInfo = new PageLockInfo(pid, permissions);
-        if (pageLockInfos != null && !pageLockInfos.isEmpty()) {
-            for (PageLockInfo pageLockInfoTemp : pageLockInfos) {
-                if (pageLockInfo.equals(pageLockInfoTemp)) {
-                    return true;
-                }
-            }
+        /**
+         * 持有该资源锁的事务数量
+         *
+         * @return 持有该资源锁的事务数量
+         */
+        int holderCount() {
+            return owners.size();
         }
 
-
-        // 以下是实际获取锁的操作
-        // 获取锁的结果
-        boolean result;
-
-        // 获取读锁
-        if (permissions == Permissions.READ_ONLY) {
-            List<PageLock> pageLocks = pageLockMap.get(pid);
-            synchronized (pageLocks) {
-                if (pageLocks.isEmpty()) {
-                    // 如果页面没有被锁，则直接获取读锁
-                    doAcquirePageLock(tid, pid, permissions);
-                    result = true;
-                } else {
-                    // 如果pid被锁，判断锁的类型，如果全为读锁，tid直接获取读锁。如果存在写锁，tid等待获取读锁，将等待信息加入waitPageLockMap中
-                    if (pageLocks.size() == 1) {
-                        // map中的锁是读锁，直接获取
-                        if (pageLocks.get(0).permissions == Permissions.READ_ONLY) {
-                            doAcquirePageLock(tid, pid, permissions);
-                            result = true;
-                        } else if (pageLocks.get(0).transactionId == tid) {
-                            doAcquirePageLock(tid, pid, permissions);
-                            result = true;
-                        } else {
-                            // map中的锁是写锁，tid等待获取读锁，将等待信息加入waitPageLockMap中
-                            waitPageLock(tid, pid, permissions);
-                            result = false;
-                        }
-                    } else if (pageLocks.size() == 2) {
-                        // 如果pid被某个事务获取了写锁，则pageLockMap对应列表中的锁数量最多为2，即读锁和写锁。当前事务需要进行特判处理
-                        if (pageLocks.get(0).permissions == Permissions.READ_ONLY && pageLocks.get(1).permissions == Permissions.READ_ONLY) {
-                            // 如果pid被多个事务获取了读锁，如果pageLockMap对应列表中的锁数量大于等于3，则说明pid被多个事务获取了读锁，当前事务可以直接获取读锁
-                            doAcquirePageLock(tid, pid, permissions);
-                            result = true;
-                        } else {
-                            // map中的锁是写锁，tid等待获取读锁，将等待信息加入waitPageLockMap中
-                            waitPageLock(tid, pid, permissions);
-                            result = false;
-                        }
-                    } else {
-                        // 如果pid被多个事务获取了读锁，如果pageLockMap对应列表中的锁数量大于等于3，则说明pid被多个事务获取了读锁，当前事务可以直接获取读锁。其他情况需要特判处理
-                        doAcquirePageLock(tid, pid, permissions);
-                        result = true;
-                    }
-                }
-            }
-        } else {
-            // 获取写锁
-            List<PageLock> pageLocks = pageLockMap.get(pid);
-            synchronized (pageLocks) {
-                if (pageLocks.isEmpty()) {
-                    // 如果页面没有被锁，则直接获取写锁
-                    doAcquirePageLock(tid, pid, permissions);
-                    result = true;
-                } else {
-                    if (pageLocks.size() == 1 && pageLocks.get(0).transactionId.equals(tid)) {
-                        // 如果当前事务已经获取了读锁，则可以直接获取写锁
-                        doAcquirePageLock(tid, pid, permissions);
-                        result = true;
-                    } else {
-                        // 如果pid被锁，tid等待获取写锁，将等待信息加入waitPageLockMap中
-                        waitPageLock(tid, pid, permissions);
-                        result = false;
-                    }
-                }
-            }
+        /**
+         * 判断某事务是否“以共享方式”持有
+         *
+         * @param tid 事务 ID
+         * @return 若该事务以共享方式持有则为 true，否则为 false
+         */
+        boolean holdsShared(TransactionId tid) {
+            // 如果模式为 S 且包含该事务，则为 true
+            return mode == LockType.SHARED && owners.contains(tid);
         }
 
-        // 如果获取锁成功，删除事务对应的等待锁信息
-        if (result) {
-            clearWaitPageLock(tid, pid, permissions);
+        /**
+         * 判断某事务是否“以独占方式”持有
+         *
+         * @param tid 事务 ID
+         * @return 若该事务以独占方式持有则为 true，否则为 false
+         */
+        boolean holdsExclusive(TransactionId tid) {
+            // 如果模式为 X 且包含该事务，则为 true
+            return mode == LockType.EXCLUSIVE && owners.contains(tid);
         }
-        return result;
-    }
 
-    /**
-     * 当前事务获取页面锁，将锁信息信息加入Map中
-     *
-     * @param tid
-     * @param pid
-     * @param permissions
-     */
-    private void doAcquirePageLock(TransactionId tid, PageId pid, Permissions permissions) {
-        // 将锁信息信息加入pageLockMap中
-        List<PageLock> pageLocks = pageLockMap.get(pid);
-        PageLock pageLock = new PageLock(tid, permissions);
-        pageLocks.add(pageLock);
-
-
-        // TODO:初始化对应事务所等待的锁信息列表，因为事务id是递增的，之后holdPageLockMap可能会放入许多事务id，所以在必要时才创建。且每个事务对应一个线程，则不需要进行双检锁模式创建。且使用后记得删除对应信息，方便GC
-        // TODO:目前事务获取页面锁的实现是通过不断自旋来进行获取，所以只有事务第一次获取对应锁时才会将等待信息加入holdPageLockMap中
-        if (!holdPageLockMap.containsKey(tid)) {
-            holdPageLockMap.put(tid, new ArrayList<>());
+        /**
+         * 判断某事务是否是“唯一共享者”
+         *
+         * @param tid 事务 ID
+         * @return 若该事务是唯一共享者则为 true，否则为 false
+         */
+        boolean isOnlySharer(TransactionId tid) {
+            // 如果模式为 S，且只有一个持有者，且该持有者就是 tid，则为 true
+            return mode == LockType.SHARED && owners.size() == 1 && owners.contains(tid);
         }
-        // 判断是否已经存在等待信息，如果存在则不需要重复添加
-        List<PageLockInfo> pageLockInfos = holdPageLockMap.get(tid);
-        PageLockInfo pageLockInfo = new PageLockInfo(pid, permissions);
-        pageLockInfos.add(pageLockInfo);
-    }
 
-    /**
-     * 当前事务等待获取页面锁，将等待信息加入waitPageLockMap中
-     *
-     * @param tid
-     * @param pid
-     * @param permissions
-     */
-    private void waitPageLock(TransactionId tid, PageId pid, Permissions permissions) {
-        // TODO:初始化对应事务所等待的锁信息列表，因为事务id是递增的，之后waitPageLockMap可能会放入许多事务id，所以在必要时才创建。且每个事务对应一个线程，则不需要进行双检锁模式创建。且使用后记得删除对应信息，方便GC
-        // TODO:目前事务获取页面锁的实现是通过不断自旋来进行获取，所以只有事务第一次获取对应锁时才会将等待信息加入waitPageLockMap中
-        if (!waitPageLockMap.containsKey(tid)) {
-            waitPageLockMap.put(tid, new ArrayList<>());
-        }
-        // 判断是否已经存在等待信息，如果存在则不需要重复添加
-        List<PageLockInfo> pageLockInfos = waitPageLockMap.get(tid);
-        PageLockInfo pageLockInfo = new PageLockInfo(pid, permissions);
-        for (PageLockInfo pageLockInfoTemp : pageLockInfos) {
-            if (pageLockInfoTemp.equals(pageLockInfo)) {
+        /**
+         * 授予共享锁给某事务，不进行重入计数
+         *
+         * @param tid 事务 ID
+         */
+        void grantShared(TransactionId tid) {
+            // 若 tid 已独占持有该资源，保持独占即可（不支持锁降级，不做任何改变）
+            if (holdsExclusive(tid)) {
                 return;
             }
-        }
-        pageLockInfos.add(new PageLockInfo(pid, permissions));
-    }
-
-    /**
-     * 删除事务对应的等待锁信息
-     *
-     * @param tid
-     * @param pid
-     * @param permissions
-     */
-    private void clearWaitPageLock(TransactionId tid, PageId pid, Permissions permissions) {
-        if (!waitPageLockMap.containsKey(tid)) {
-            return;
-        }
-        List<PageLockInfo> pageLockInfos = waitPageLockMap.get(tid);
-        if (!pageLockInfos.isEmpty()) {
-            // 删除对应锁信息
-            PageLockInfo pageLockInfo = new PageLockInfo(pid, permissions);
-            pageLockInfos.remove(pageLockInfo);
-        }
-    }
-
-    /**
-     * 删除事务对应的所有锁信息
-     *
-     * @param tid 事务id
-     */
-    public void clearAllPageLock(TransactionId tid) {
-        if (waitPageLockMap.containsKey(tid)) {
-            waitPageLockMap.remove(tid);
-        }
-        if (holdPageLockMap.containsKey(tid)) {
-            // 删除事务对应的锁信息
-            holdPageLockMap.get(tid).forEach(pageLockInfo -> {
-                List<PageLock> pageLocks = pageLockMap.get(pageLockInfo.pageId);
-                synchronized (pageLocks) {
-                    pageLocks.removeIf(pageLock -> pageLock.transactionId.equals(tid));
-                }
-            });
-            holdPageLockMap.remove(tid);
-        }
-    }
-
-    /**
-     * 释放页面锁
-     *
-     * @param tid 事务id
-     * @param pid 页面id
-     */
-    public void releasePageLock(TransactionId tid, PageId pid) {
-        if (!pageLockMap.containsKey(pid)) {
-            return;
-        }
-
-        if (holdPageLockMap.containsKey(tid)) {
-            // 删除事务对应的锁信息
-            List<PageLock> pageLocks = pageLockMap.get(pid);
-            if (pageLocks.isEmpty()) {
-                return;
+            // 若目前无人持有，设置为共享模式
+            if (mode == null) {
+                mode = LockType.SHARED;
             }
-            synchronized (pageLocks) {
-                pageLocks.removeIf(pageLock -> pageLock.transactionId.equals(tid));
+            // 仅共享模式下才新增共享持有者，将事务加入持有者集合
+            if (mode == LockType.SHARED) {
+                owners.add(tid);
             }
-            // 删除事务对应的锁信息
-            holdPageLockMap.get(tid).removeIf(pageLockInfo -> pageLockInfo.pageId.equals(pid));
-        }
-    }
-
-    /**
-     * 释放页面锁
-     *
-     * @param tid         事务id
-     * @param pid         页面id
-     * @param permissions 锁的类型，读锁/写锁
-     */
-    public void releasePageLock(TransactionId tid, PageId pid, Permissions permissions) {
-        if (!pageLockMap.containsKey(pid)) {
-            return;
+            // 若此刻为 X 且不是该事务独占，不应走到这里，外层兼容性检查已拦下
         }
 
-        if (holdPageLockMap.containsKey(tid)) {
-            List<PageLock> pageLocks = pageLockMap.get(pid);
-            if (pageLocks.isEmpty()) {
-                return;
-            }
-            synchronized (pageLocks) {
-                PageLock pageLock = new PageLock(tid, permissions);
-                pageLocks.remove(pageLock);
-            }
-            // 删除事务对应的锁信息
-            PageLockInfo pageLockInfoTemp = new PageLockInfo(pid, permissions);
-            holdPageLockMap.get(tid).removeIf(pageLockInfo -> pageLockInfo.equals(pageLockInfoTemp));
+        /**
+         * 授予独占锁给某事务，不进行重入计数，TODO:不进行兼容性检查，因为外层已保证安全
+         *
+         * @param tid 事务 ID
+         */
+        void grantExclusive(TransactionId tid) {
+            // 设置为独占模式
+            mode = LockType.EXCLUSIVE;
+            // 清空原有持有者
+            owners.clear();
+            // 仅该事务独占持有
+            owners.add(tid);
         }
-    }
 
-    /**
-     * 释放页面锁
-     *
-     * @param tid 事务id
-     * @param pid 页面id
-     */
-    public boolean holdPageLock(TransactionId tid, PageId pid) {
-        if (holdPageLockMap.containsKey(tid)) {
-            List<PageLockInfo> pageLockInfos = holdPageLockMap.get(tid);
-            if (pageLockInfos.isEmpty()) {
-                return false;
-            }
-            // TODO:防止引发并发异常，当前线程在遍历期间，当另一个线程加锁写入时，元素个数会变，可能会导致当前线程读时发生偏移，发生并发异常
-            synchronized (pageLockInfos) {
-                for (PageLockInfo pageLockInfo : pageLockInfos) {
-                    if (pageLockInfo.pageId.equals(pid)) {
-                        return true;
-                    }
-                }
-            }
+        /**
+         * 锁升级。
+         * 将某事务对该资源的锁从“唯一共享者”升级为独占锁，TODO:不进行兼容性检查，因为外层已保证安全。
+         *
+         * @param tid
+         */
+        void upgradeToExclusive(TransactionId tid) {
+            // 切换为独占模式
+            mode = LockType.EXCLUSIVE;
+            // 清空共享者集合
+            owners.clear();
+            // 设置为独占持有
+            owners.add(tid);
         }
-        return false;
-    }
 
-    /**
-     * 页面上是否有锁
-     *
-     * @param pid 页面id
-     */
-    public boolean pageLocked(PageId pid) {
-        List<PageLock> pageLocks = pageLockMap.get(pid);
-        return !pageLocks.isEmpty();
-    }
-
-    /**
-     * 检测死锁
-     *
-     * @param tid 事务id
-     * @return 如果存在死锁返回true，否则返回false
-     */
-    public boolean detectDeadlock(TransactionId tid) {
-        Set<TransactionId> visited = new HashSet<>();
-        return searchCycleByDFS(tid, visited);
-    }
-
-    /**
-     * 辅助方法：递归检测是否形成了等待环
-     *
-     * @param current 当前正在检查的事务id
-     * @param visited 已经访问过的事务集合
-     * @return 是否存在环
-     */
-    private boolean searchCycleByDFS(TransactionId current, Set<TransactionId> visited) {
-        // 已经访问过了，说明形成了环
-        if (visited.contains(current)) {
+        /**
+         * 释放某事务对该资源的锁（一次彻底释放）
+         *
+         * @param tid 事务 ID
+         * @return 若成功释放则为 true，否则为 false
+         */
+        boolean release(TransactionId tid) {
+            // 若该事务本不持有该锁，返回 false
+            if (!owners.contains(tid)) return false;
+            // 从持有者集合移除该事务
+            owners.remove(tid);
+            // 若集合已空
+            if (owners.isEmpty()) {
+                // 资源回到未加锁状态
+                mode = null;
+            } else if (mode == LockType.EXCLUSIVE) {
+                // 若进入该分支（正常流程不会出现这个分支），降级为 S 以自洽，因为 X 模式下不应出现多个 owners
+                mode = LockType.SHARED;
+            }
+            // 返回成功释放
             return true;
         }
-        // 访问当前结点
-        visited.add(current);
-        // 当前事务正在等待哪些页面
-        List<PageLockInfo> waitingLocks = waitPageLockMap.get(current);
-        // 没有等待任何锁，不可能形成环
-        if (waitingLocks == null || waitingLocks.isEmpty()) {
-            return false;
+    }
+
+    /**
+     * 资源标识（默认用 PageId；可扩展为 RecordId 以支持行级锁）。
+     * 用一个轻量包装统一各种资源主键。
+     */
+    public static final class ResourceId {
+        /**
+         * 真正的资源主键对象（PageId/RecordId…）
+         */
+        private final Object id;
+
+        /**
+         * 构造器
+         *
+         * @param id 资源主键对象（非空）
+         */
+        public ResourceId(Object id) {
+            // 空指针保护
+            this.id = Objects.requireNonNull(id);
         }
-        for (PageLockInfo waitInfo : waitingLocks) {
-            PageId waitingPageId = waitInfo.pageId;
-            List<PageLock> holders = pageLockMap.get(waitingPageId);
-            if (holders == null) {
-                continue;
+
+        @Override
+        public boolean equals(Object o) {
+            return (o instanceof ResourceId) && ((ResourceId) o).id.equals(this.id);
+        }
+
+        @Override
+        public int hashCode() {
+            return id.hashCode();
+        }
+
+        @Override
+        public String toString() {
+            return "Res(" + id + ")";
+        }
+    }
+
+    /**
+     * 配置项：死锁检测频率，等待期间每隔多少毫秒做一次死锁检测/重试
+     */
+    private final long deadlockDetectIntervalMs;
+
+    /**
+     * 可选配置项：等待超时上限（null 表示不设硬超时）
+     */
+    private final Long waitTimeoutMs;
+
+    /**
+     * 核心表：资源锁表，资源 -> 锁状态。
+     * 外层仍有全局锁保护。
+     */
+    private final Map<ResourceId, LockState> lockTable = new ConcurrentHashMap<>();
+
+    /**
+     * 核心表：事务到资源的反向索引，事务 -> 它目前持有的资源集合
+     * 外层仍有全局锁保护。
+     */
+    private final Map<TransactionId, Set<ResourceId>> tx2Res = new ConcurrentHashMap<>();
+
+    /**
+     * 核心表：等待图，A -> B 表示 A 等 B，用于死锁检测（找环）。
+     * 外层仍有全局锁保护。
+     */
+    private final Map<TransactionId, Set<TransactionId>> waitsFor = new ConcurrentHashMap<>();
+
+    /**
+     * 全局互斥锁，保护上面所有共享结构（协调等待与唤醒）
+     */
+    private final ReentrantLock mu = new ReentrantLock();
+
+    /**
+     * 条件变量，用于等待/唤醒获取锁的线程（协调等待与唤醒）
+     */
+    private final Condition cond = mu.newCondition();
+
+    /**
+     * 构造器：可配置死锁检测间隔和等待超时
+     *
+     * @param detectIntervalMs 死锁检测间隔
+     * @param waitTimeoutMs    等待超时（可空）
+     */
+    public LockManager(long detectIntervalMs, Long waitTimeoutMs) {
+        this.deadlockDetectIntervalMs = detectIntervalMs;
+        this.waitTimeoutMs = waitTimeoutMs;
+    }
+
+    /**
+     * 便捷构造器，使用合理默认参数（例如 500ms 检测间隔、不设硬超时）
+     */
+    public LockManager() {
+        // 默认每 500ms 检测一次死锁；无硬超时
+        this(500L, null);
+    }
+
+    /**
+     * 对外 API：按权限获取“页面”的锁（S 对应 READ_ONLY，X 对应 READ_WRITE）
+     *
+     * @param tid  事务 ID
+     * @param pid  页面 ID
+     * @param perm 权限
+     * @throws TransactionAbortedException 若获取过程中检测到死锁或超时则抛出该异常
+     */
+    public void acquire(TransactionId tid, PageId pid, Permissions perm) throws TransactionAbortedException {
+        // 获取页面锁，可能阻塞或抛出中止，在此之前将 PageId 包一层 ResourceId 再走通用流程
+        acquire(tid, new ResourceId(pid), toLockType(perm));
+    }
+
+    /**
+     * 通用 API：获取某资源（ResourceId）的 S/X 锁
+     *
+     * @param tid 事务 ID
+     * @param rid 页面 ID
+     * @param req 请求的锁类型
+     * @throws TransactionAbortedException 若获取过程中检测到死锁或超时则抛出该异常
+     */
+    public void acquire(TransactionId tid, ResourceId rid, LockType req) throws TransactionAbortedException {
+        // 加全局互斥，保护共享状态
+        mu.lock();
+        try {
+            // 记录开始等待时间用于超时控制
+            long start = System.currentTimeMillis();
+            // 找到该资源的锁状态，没有则创建 LockState 用于管理该资源
+            LockState st = lockTable.computeIfAbsent(rid, k -> new LockState());
+
+            // 快速路径：此刻就能拿到
+            if (canGrantNow(st, tid, req)) {
+                // 直接授予并登记
+                grant(st, tid, rid, req);
+                // 返回成功
+                return;
             }
-            synchronized (holders) {
-                for (PageLock holder : holders) {
-                    TransactionId holderTid = holder.transactionId;
-                    // 自己锁自己，不算环
-                    if (holderTid.equals(current)) {
-                        continue;
+
+            // 进入等待-检测-重试循环
+            while (true) {
+                // 计算当前阻塞我的事务集合，取决于资源当前模式与持有者
+                Set<TransactionId> blockers = currentBlockers(st, tid, req);
+                // 在等待图中登记“我 -> 阻塞我的人”
+                setWaitEdges(tid, blockers);
+
+                // 做一次死锁检测（DFS 找环）
+                if (detectCycleFrom(tid)) {
+                    // 清理我的等待边
+                    clearWaitEdges(tid);
+                    // 若成环，直接中止我（牺牲者策略）
+                    throw new TransactionAbortedException();
+                }
+
+                // 检查等待超时（若配置了超时上限）
+                if (waitTimeoutMs != null && System.currentTimeMillis() - start > waitTimeoutMs) {
+                    // 清理等待边
+                    clearWaitEdges(tid);
+                    // 超时中止事务
+                    throw new TransactionAbortedException();
+                }
+
+                try {
+                    // 使用条件变量等待，挂起等待一小段时间，等待 deadlockDetectIntervalMs 毫秒后再次重试
+                    cond.await(deadlockDetectIntervalMs, TimeUnit.MILLISECONDS);
+                } catch (InterruptedException ie) {
+                    // 若线程被中断，恢复中断标记
+                    Thread.currentThread().interrupt();
+                    // 清理等待边
+                    clearWaitEdges(tid);
+                    // 视为中止
+                    throw new TransactionAbortedException();
+                }
+
+                // 醒来后重新获取资源锁状态引用，（理论上仍在表中，这里只是稳妥）
+                st = lockTable.computeIfAbsent(rid, k -> new LockState());
+
+                // 再次检查是否可以授予
+                if (canGrantNow(st, tid, req)) {
+                    // 授予前清理等待边
+                    clearWaitEdges(tid);
+                    // 真正授予锁
+                    grant(st, tid, rid, req);
+                    // 返回成功
+                    return;
+                }
+                // 否则继续 while 循环：再等一会再试
+            }
+        } finally {
+            // 无论成功/异常都要执行，释放全局互斥
+            mu.unlock();
+        }
+    }
+
+    /**
+     * 对外 API：释放“页面”的锁（一次即彻底释放该事务对该资源的持锁）
+     *
+     * @param tid 事务 ID
+     * @param pid 页面 ID
+     */
+    public void release(TransactionId tid, PageId pid) {
+        // 包装成 ResourceId 走通用版本
+        release(tid, new ResourceId(pid));
+    }
+
+    /**
+     * 通用 API：彻底释放该事务在某资源上的锁，一次性释放，不处理重入计数
+     *
+     * @param tid 事务 ID
+     * @param rid 资源 ID
+     */
+    public void release(TransactionId tid, ResourceId rid) {
+        // 加全局互斥，保护共享状态
+        mu.lock();
+        try {
+            // 查找资源的锁状态
+            LockState st = lockTable.get(rid);
+            // 若状态不存在，说明已无锁，直接返回
+            if (st == null) return;
+            // 从 owners 中移除该事务，并维护模式
+            boolean changed = st.release(tid);
+            // 若确实发生了释放
+            if (changed) {
+                // 找到该事务登记的资源集合
+                Set<ResourceId> set = tx2Res.get(tid);
+                // 处理该集合
+                if (set != null) {
+                    // 从集合中删去该资源
+                    set.remove(rid);
+                    // 若事务不再持有任何资源，清理该事务项
+                    if (set.isEmpty()) {
+                        tx2Res.remove(tid);
                     }
-                    // 检测到环
-                    if (searchCycleByDFS(holderTid, visited)) {
-                        return true;
+                }
+                // 唤醒所有等待线程尝试继续获取
+                cond.signalAll();
+            }
+            // 若资源已无人持有，从锁表移除该资源项，节省空间
+            if (st.mode == null) {
+                lockTable.remove(rid);
+            }
+            // TODO:防御性编程，应对异常情况，从等待图移除该事务节点
+            removeWaitVertex(tid);
+        } finally {
+            // 释放全局互斥锁
+            mu.unlock();
+        }
+    }
+
+    /**
+     * 释放一个事务持有的“全部资源”的锁（用于提交/回滚）
+     *
+     * @param tid 事务 ID
+     */
+    public void releaseAll(TransactionId tid) {
+        // 加全局互斥
+        mu.lock();
+        try {
+            // 取出该事务当前登记的资源集合
+            Set<ResourceId> set = tx2Res.remove(tid);
+            // 若为空，说明无锁可释放
+            if (set == null || set.isEmpty()) {
+                // 防御性编程，应对异常情况，清理等待图节点
+                removeWaitVertex(tid);
+                // 返回
+                return;
+            }
+            // 复制一份，避免遍历中修改原集合
+            List<ResourceId> copy = new ArrayList<>(set);
+            // 遍历每个资源
+            for (ResourceId rid : copy) {
+                // 查出锁状态
+                LockState st = lockTable.get(rid);
+                // 处理该状态
+                if (st != null) {
+                    // 从 owners 中移除该事务
+                    st.release(tid);
+                    // 若无人持有，从锁表移除该资源项
+                    if (st.mode == null) {
+                        lockTable.remove(rid);
                     }
                 }
             }
+            // 清理等待图节点
+            removeWaitVertex(tid);
+            // 唤醒所有等待线程（可能有机会获取了）
+            cond.signalAll();
+        } finally {
+            // 释放全局互斥
+            mu.unlock();
         }
-        // 回溯，继续其他路径
-        visited.remove(current);
+    }
+
+    /**
+     * 查询：某事务当前是否对某页面持有锁（S 或 X 任一均算持有）
+     *
+     * @param tid 事务 ID
+     * @param pid 页面 ID
+     * @return 若持有则为 true，否则为 false
+     */
+    public boolean holdsLock(TransactionId tid, PageId pid) {
+        // 查找该页面的锁状态
+        LockState st = lockTable.get(new ResourceId(pid));
+        // 若存在且 owners 含该事务则为真
+        return st != null && st.owners.contains(tid);
+    }
+
+    // ======================= 内部工具方法 =======================
+
+    /**
+     * 将 SimpleDB 的权限映射为锁类型
+     *
+     * @param perm 权限
+     * @return 对应的锁类型
+     */
+    private LockType toLockType(Permissions perm) {
+        // 只读 -> 共享锁，读写 -> 独占锁
+        return (perm == Permissions.READ_ONLY) ? LockType.SHARED : LockType.EXCLUSIVE;
+    }
+
+    /**
+     * 判断“此刻能否直接授予锁”
+     *
+     * @param st  锁状态
+     * @param tid 发起请求的事务
+     * @param req 请求的锁型（S/X）
+     * @return 若能立即授予则为 true，否则为 false
+     */
+    private boolean canGrantNow(LockState st, TransactionId tid, LockType req) {
+        // 若资源当前无人持有，返回 true 表示可授予
+        if (!st.isHeld()) {
+            return true;
+        }
+        // 若该事务已是独占持有者，返回 true 表示可授予（重入），但是保持 X
+        if (st.holdsExclusive(tid)) {
+            return true;
+        }
+        // 如果请求 S 且当前为 S，则是可授予的（多个 S 可并存）
+        if (req == LockType.SHARED && st.mode == LockType.SHARED) {
+            return true;
+        }
+        // 若请求 X 且 tid 是唯一共享者，可直接升级为 X，返回 true 表示可授予
+        if (req == LockType.EXCLUSIVE && st.isOnlySharer(tid)) {
+            return true;
+        }
+        // 其它情况均需等待
         return false;
     }
 
+    /**
+     * 计算“此刻阻塞我”的事务集合
+     *
+     * @param st  锁状态
+     * @param tid 发起请求的事务
+     * @param req 请求的锁型（S/X）
+     * @return 阻塞我的事务集合
+     */
+    private Set<TransactionId> currentBlockers(LockState st, TransactionId tid, LockType req) {
+        // 结果集合
+        Set<TransactionId> bs = new HashSet<>();
+        // 无人持有则无人阻塞
+        if (!st.isHeld()) return bs;
+        // 请求共享锁时
+        if (req == LockType.SHARED) {
+            // 若当前状态是独占，且独占者不是我
+            if (st.mode == LockType.EXCLUSIVE && !st.holdsExclusive(tid)) {
+                // 那么独占者就是我的阻塞者，（正常情况只有一个独占者）
+                bs.addAll(st.owners);
+            }
+        } else {
+            // 请求独占锁时
+            for (TransactionId o : st.owners) {
+                // 任何现有持有者（S 或 X），只要不是我自己，都会阻塞我
+                if (!o.equals(tid)) {
+                    bs.add(o);
+                }
+            }
+        }
+        // 返回阻塞集合
+        return bs;
+    }
+
+    /**
+     * 授予锁并登记
+     *
+     * @param st  锁状态
+     * @param tid 事务
+     * @param rid 资源
+     * @param req 请求的锁型
+     */
+    private void grant(LockState st, TransactionId tid, ResourceId rid, LockType req) {
+        // 若请求 S，走共享授予（若已 X 且是我，则保持 X）
+        if (req == LockType.SHARED) {
+            st.grantShared(tid);
+        } else {
+            // 若请求 X
+            if (st.isOnlySharer(tid)) {
+                // 如果我是唯一共享者，则升级为独占
+                st.upgradeToExclusive(tid);
+            } else {
+                // 否则直接授予独占（前置判断已确保安全）
+                st.grantExclusive(tid);
+            }
+        }
+        // 在“事务 -> 资源集合”登记
+        tx2Res.computeIfAbsent(tid, k -> ConcurrentHashMap.newKeySet()).add(rid);
+        // 授予后唤醒等待者以便后续竞争
+        cond.signalAll();
+    }
+
+    // ======================= 等待图维护与死锁检测 =======================
+
+    /**
+     * 在等待图中设置边：waiter -> blockers
+     *
+     * @param waiter   等待者
+     * @param blockers 阻塞者集合
+     */
+    private void setWaitEdges(TransactionId waiter, Set<TransactionId> blockers) {
+        // 若没有阻塞者，则移除该等待节点的出边
+        if (blockers == null || blockers.isEmpty()) {
+            waitsFor.remove(waiter);
+            return;
+        }
+        // 用阻塞者集合替换/设置该节点出边
+        waitsFor.put(waiter, new HashSet<>(blockers));
+    }
+
+    /**
+     * 清理等待图中某事务的等待边
+     *
+     * @param waiter 等待者
+     */
+    private void clearWaitEdges(TransactionId waiter) {
+        // 直接移除该键
+        waitsFor.remove(waiter);
+    }
+
+    /**
+     * 从等待图中移除一个顶点（出入边都清理）
+     *
+     * @param tid 事务 ID
+     */
+    private void removeWaitVertex(TransactionId tid) {
+        // 删出边
+        waitsFor.remove(tid);
+        // 遍历所有其它节点的出边集合，删入边
+        for (Set<TransactionId> outs : waitsFor.values()) {
+            outs.remove(tid);
+        }
+    }
+
+    /**
+     * 从某节点出发检测等待图中的环（死锁）
+     *
+     * @param start 起点事务 ID
+     * @return 若发现环则为 true，否则为 false
+     */
+    private boolean detectCycleFrom(TransactionId start) {
+        // 记录访问过的节点
+        Set<TransactionId> vis = new HashSet<>();
+        // 当前递归栈上的节点（用于判回边）
+        Set<TransactionId> stack = new HashSet<>();
+        // 调 DFS
+        return dfs(start, vis, stack);
+    }
+
+    /**
+     * 深度优先搜索检测环
+     *
+     * @param v     当前节点
+     * @param vis   已访问集合
+     * @param stack 递归栈集合
+     * @return 若发现环则为 true，否则为 false
+     */
+    private boolean dfs(TransactionId v, Set<TransactionId> vis, Set<TransactionId> stack) {
+        // 若该点已访问过，直接返回不成环（由其它路径检查），TODO:如果在 detectCycleFrom 方法中为所有点都调用 dfs，则该分支就是剪枝作用。
+        if (!vis.add(v)) {
+            return false;
+        }
+        // 入栈（标记当前在递归路径上）
+        stack.add(v);
+        // 遍历 v 的所有出边， 若无出边则遍历空集
+        for (TransactionId w : waitsFor.getOrDefault(v, Collections.emptySet())) {
+            // 处理未访问的后继
+            if (!vis.contains(w)) {
+                // 递归深入，若子路径发现环，向上返回 true
+                if (dfs(w, vis, stack)) {
+                    return true;
+                }
+            } else if (stack.contains(w)) {
+                // 若后继已在当前栈上，发现回边 => 存在环，返回 true
+                return true;
+            }
+        }
+        // 退出当前点，出栈
+        stack.remove(v);
+        // 没发现环
+        return false;
+    }
+
+    // ======================= 扩展提示（可选实现行级/多粒度）=======================
+    // 1) 行级锁：将 ResourceId 包装为 new ResourceId(new RecordId(pid, slotNo)) 即可。
+    // 2) 多粒度锁：扩展 LockType 为 IS/IX/S/SIX/X，并在 canGrantNow/currentBlockers 定义兼容矩阵。
+    // 3) 公平性：可为每个资源维护等待队列（FIFO），按顺序唤醒，减少饥饿。
 }
